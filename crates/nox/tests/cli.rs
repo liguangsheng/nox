@@ -3703,6 +3703,53 @@ fn fmt_prints_stable_formatted_source() {
 }
 
 #[test]
+fn fmt_round_trips_generic_functions_and_bounds() {
+    let dir = std::env::temp_dir().join(format!("nox-cli-fmt-generics-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("generic.nox");
+    let example = fs::read_to_string(fixture("examples/generic-functions.nox")).unwrap();
+    let constrained = r#"trait Display{fn to_str(self:Self)->str;}
+record User{name:str,}
+impl Display for User{fn to_str(self:User)->str{return self.name;}}
+/// Formats the user's label.
+export fn label<T:Stringify+Display,U:Equatable+Comparable>(value:T,_tag:U)->str{return value.to_str();}
+label(User{name:"nox"},42);
+"#;
+
+    for (source, expected, signature) in [
+        (example.as_str(), b"generic:42\n".as_slice(), "fn id<T>(value: T) -> T"),
+        (
+            constrained,
+            b"nox\n".as_slice(),
+            "/// Formats the user's label.\nexport fn label<T: Stringify + Display, U: Equatable + Comparable>(value: T, _tag: U) -> str",
+        ),
+    ] {
+        fs::write(&path, source).unwrap();
+        let invoke = |command: &str| nox_command().arg(command).arg(&path).output().unwrap();
+        let before = invoke("run");
+        assert!(before.status.success(), "{}", String::from_utf8_lossy(&before.stderr));
+        assert_eq!(before.stdout, expected);
+
+        let formatted = invoke("fmt");
+        assert!(formatted.status.success(), "{}", String::from_utf8_lossy(&formatted.stderr));
+        fs::write(&path, &formatted.stdout).unwrap();
+
+        let check = invoke("check");
+        assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+        assert!(String::from_utf8_lossy(&formatted.stdout).contains(signature));
+
+        let after = invoke("run");
+        assert!(after.status.success(), "{}", String::from_utf8_lossy(&after.stderr));
+        assert_eq!(after.stdout, before.stdout);
+
+        let second = invoke("fmt");
+        assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+        assert_eq!(second.stdout, formatted.stdout);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn fmt_prints_trait_and_impl_blocks() {
     let dir = std::env::temp_dir().join(format!("nox-cli-fmt-trait-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

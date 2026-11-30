@@ -3,15 +3,14 @@ const BASE64_ALPHABET: &[u8; 64] =
 
 pub(crate) fn base64_encode_bytes(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    let mut chunks = input.chunks_exact(3);
-    for chunk in chunks.by_ref() {
+    let (chunks, rem) = input.as_chunks::<3>();
+    for chunk in chunks {
         let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
         out.push(BASE64_ALPHABET[((n >> 18) & 0x3f) as usize] as char);
         out.push(BASE64_ALPHABET[((n >> 12) & 0x3f) as usize] as char);
         out.push(BASE64_ALPHABET[((n >> 6) & 0x3f) as usize] as char);
         out.push(BASE64_ALPHABET[(n & 0x3f) as usize] as char);
     }
-    let rem = chunks.remainder();
     if !rem.is_empty() {
         let mut n: u32 = 0;
         for (i, b) in rem.iter().enumerate() {
@@ -126,7 +125,7 @@ fn sha256_digest(input: &[u8]) -> [u8; 32] {
     data.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut state = H0;
-    for chunk in data.chunks_exact(64) {
+    for chunk in data.as_chunks::<64>().0 {
         let mut words = [0u32; 64];
         for (i, word) in words.iter_mut().take(16).enumerate() {
             let offset = i * 4;

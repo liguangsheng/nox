@@ -4693,19 +4693,27 @@ impl Formatter {
             Stmt::Function {
                 name,
                 is_async,
+                type_params,
+                type_param_constraints,
+                type_param_trait_bounds,
                 params,
                 return_type,
                 body,
                 exported,
                 ..
             } => {
+                let type_params = format_type_params(
+                    type_params,
+                    type_param_constraints,
+                    type_param_trait_bounds,
+                );
                 let params = params
                     .iter()
                     .map(|param| format!("{}: {}", param.name, param.ty))
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.line(&format!(
-                    "{}{}fn {name}({params}) -> {return_type} {{",
+                    "{}{}fn {name}{type_params}({params}) -> {return_type} {{",
                     export_prefix(*exported),
                     if *is_async { "async " } else { "" }
                 ));
@@ -4916,6 +4924,38 @@ fn export_prefix(exported: bool) -> &'static str {
     } else {
         ""
     }
+}
+
+fn format_type_params(
+    names: &[String],
+    constraints: &[Vec<ConstraintMarker>],
+    trait_bounds: &[Vec<String>],
+) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+
+    let mut output = String::from("<");
+    for (index, ((name, markers), traits)) in
+        names.iter().zip(constraints).zip(trait_bounds).enumerate()
+    {
+        if index > 0 {
+            output.push_str(", ");
+        }
+        output.push_str(name);
+        let mut separator = ": ";
+        for bound in markers
+            .iter()
+            .map(|marker| marker.as_str())
+            .chain(traits.iter().map(String::as_str))
+        {
+            output.push_str(separator);
+            output.push_str(bound);
+            separator = " + ";
+        }
+    }
+    output.push('>');
+    output
 }
 
 fn format_binding_target(target: &BindingTarget, ty: Option<&Type>) -> String {
