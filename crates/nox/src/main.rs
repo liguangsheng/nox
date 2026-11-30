@@ -1580,7 +1580,7 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
             0
         }
         Err(err) => {
-            print_diagnostic(&path, &err.with_source(&path, &source));
+            print_diagnostic(&path, &err.with_fallback_source(&path, &source));
             1
         }
     }
@@ -1804,7 +1804,7 @@ fn run_trace(raw_args: Vec<String>) -> i32 {
             0
         }
         Err(err) => {
-            let diagnostic = err.with_source(&path, &source);
+            let diagnostic = err.with_fallback_source(&path, &source);
             emit_trace_event(
                 &trace_id,
                 &mut sequence,

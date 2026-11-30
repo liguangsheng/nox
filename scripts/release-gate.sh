@@ -284,6 +284,7 @@ run_gate "stdlib surface guardrail: stdlib entries" "$NOX_BIN" check tests/fixtu
 # stdlib modules plus option/result and unit tests.
 run_gate_in_dir "health-check project check" examples/projects/health-check "$NOX_BIN" project check
 run_gate_in_dir "health-check project check JSON" examples/projects/health-check "$NOX_BIN" project check --json
+run_gate_in_dir "health-check entrypoint" examples/projects/health-check "$NOX_BIN" run </dev/null
 
 run_gate "production release audit blocker smoke" env NOX_RELEASE_AUDIT_EXPECT_BLOCKED=1 scripts/release-audit.sh
 

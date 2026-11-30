@@ -1,17 +1,17 @@
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::HashMap,
     fmt::Write as _,
     fs,
-    hash::{Hash, Hasher},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
-use nox_core::{Diagnostic, HostFunctionSignature, LintWarning, Session, Span};
+use nox_core::{Diagnostic, Engine, HostFunctionSignature, LintWarning, Session, Span};
 
 use crate::{
-    external_modules_for_manifest, install_lsp_stdlib, load_external_module, manifest::Manifest,
-    std_module_source, Runtime, RuntimePermissions,
+    external_modules_for_manifest, install_lsp_stdlib, load_external_module, load_module_source,
+    manifest::Manifest, std_module_source, Runtime, RuntimePermissions,
 };
 
 pub fn run_stdio() -> io::Result<()> {
@@ -39,17 +39,10 @@ struct LspServer {
     documents: HashMap<String, String>,
     sessions: HashMap<String, Session>,
     symbol_graph_cache: Option<Vec<SymbolGraphSource>>,
-    diagnostic_cache: HashMap<String, CachedDiagnostics>,
-    document_revision: u64,
+    published_diagnostics: Vec<String>,
     workspace_roots: Vec<PathBuf>,
     shutdown: bool,
     exited: bool,
-}
-
-struct CachedDiagnostics {
-    revision: u64,
-    source_hash: u64,
-    response: String,
 }
 
 impl LspServer {
@@ -66,7 +59,6 @@ impl LspServer {
                     if let Some(root) = file_uri_path(&root_uri) {
                         self.workspace_roots = vec![root];
                         self.clear_symbol_graph_cache();
-                        self.clear_diagnostic_cache();
                     }
                 }
                 vec![format!(
@@ -96,7 +88,6 @@ impl LspServer {
                 self.documents.insert(uri, text);
                 self.clear_session_caches();
                 self.clear_symbol_graph_cache();
-                self.bump_document_revision();
                 self.publish_all_diagnostics()
             }
             "textDocument/didChange" => {
@@ -109,7 +100,16 @@ impl LspServer {
                 self.documents.insert(uri, text);
                 self.clear_session_caches();
                 self.clear_symbol_graph_cache();
-                self.bump_document_revision();
+                self.publish_all_diagnostics()
+            }
+            "textDocument/didClose" => {
+                let Some(uri) = json_string_field(message, "uri") else {
+                    return Vec::new();
+                };
+                self.documents.remove(&uri);
+                self.sessions.remove(&uri);
+                self.clear_session_caches();
+                self.clear_symbol_graph_cache();
                 self.publish_all_diagnostics()
             }
             "textDocument/hover" => {
@@ -243,51 +243,39 @@ impl LspServer {
         self.symbol_graph_cache = None;
     }
 
-    fn clear_diagnostic_cache(&mut self) {
-        self.diagnostic_cache.clear();
-    }
-
-    fn bump_document_revision(&mut self) {
-        self.document_revision = self.document_revision.saturating_add(1);
-    }
-
     fn publish_all_diagnostics(&mut self) -> Vec<String> {
-        let documents = self
-            .documents
-            .iter()
-            .map(|(uri, text)| (uri.clone(), text.clone()))
-            .collect::<Vec<_>>();
-        documents
-            .into_iter()
-            .map(|(uri, text)| self.publish_diagnostics_cached(&uri, &text))
-            .collect()
-    }
-
-    fn publish_diagnostics_cached(&mut self, uri: &str, source: &str) -> String {
-        let source_hash = stable_hash(source);
-        if let Some(cached) = self.diagnostic_cache.get(uri) {
-            if cached.revision == self.document_revision && cached.source_hash == source_hash {
-                return cached.response.clone();
-            }
+        let overlay = Rc::new(self.documents_overlay());
+        let mut grouped = HashMap::new();
+        for (uri, text) in &self.documents {
+            Self::collect_diagnostics(
+                &mut self.sessions,
+                &self.documents,
+                uri,
+                text,
+                &overlay,
+                &mut grouped,
+            );
         }
-        let response = self.publish_diagnostics(uri, source);
-        self.diagnostic_cache.insert(
-            uri.to_string(),
-            CachedDiagnostics {
-                revision: self.document_revision,
-                source_hash,
-                response: response.clone(),
-            },
-        );
-        response
+        let active = grouped.keys().cloned().collect();
+        for stale in std::mem::replace(&mut self.published_diagnostics, active) {
+            grouped.entry(stale).or_default();
+        }
+        grouped.into_iter().map(|(uri, mut entries)| {
+            entries.sort_unstable();
+            entries.dedup();
+            let diagnostics = entries.join(",");
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{}\",\"diagnostics\":[{diagnostics}]}}}}",
+                json_escape(&uri)
+            )
+        }).collect()
     }
 
     fn formatting_response(&self, id: &str, uri: &str) -> String {
         let Some(source) = self.documents.get(uri) else {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         };
-        let runtime = Runtime::with_permissions(RuntimePermissions::cli());
-        let Ok(formatted) = runtime.format_source(source) else {
+        let Ok(formatted) = Engine::new().format_source(source) else {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         };
         if formatted == *source {
@@ -746,16 +734,15 @@ impl LspServer {
         let host_signature = identifier
             .as_deref()
             .and_then(|name| self.host_function_signature(uri, name));
-        let source_clone = source.clone();
-        let overlay = self.documents_overlay();
         let result = if let Some(base) = file_uri_base(uri) {
+            let overlay = Rc::new(self.documents_overlay());
             let session = self.sessions.entry(uri.to_string()).or_default();
             install_lsp_stdlib(session);
-            check_session_loader(session, base.clone(), overlay.clone());
-            session.hover_type(&source_clone, offset)
+            check_session_loader(session, base, overlay);
+            session.hover_type(&source, offset)
         } else {
             let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
-            runtime.hover_type_source(&source_clone, offset)
+            runtime.hover_type_source(&source, offset)
         };
         match result {
             Ok(Some(ty)) => {
@@ -883,13 +870,11 @@ impl LspServer {
     }
 
     fn host_function_signatures(&mut self, uri: &str) -> Vec<HostFunctionSignature> {
-        let Some(base) = file_uri_base(uri) else {
+        if file_uri_base(uri).is_none() {
             return Vec::new();
-        };
-        let overlay = self.documents_overlay();
+        }
         let session = self.sessions.entry(uri.to_string()).or_default();
         install_lsp_stdlib(session);
-        check_session_loader(session, base, overlay);
         session
             .host_function_names()
             .into_iter()
@@ -898,11 +883,9 @@ impl LspServer {
     }
 
     fn host_function_signature(&mut self, uri: &str, name: &str) -> Option<HostFunctionSignature> {
-        let base = file_uri_base(uri)?;
-        let overlay = self.documents_overlay();
+        file_uri_base(uri)?;
         let session = self.sessions.entry(uri.to_string()).or_default();
         install_lsp_stdlib(session);
-        check_session_loader(session, base, overlay);
         session.host_function_signature(name)
     }
 
@@ -1053,49 +1036,60 @@ impl LspServer {
         None
     }
 
-    fn publish_diagnostics(&mut self, uri: &str, source: &str) -> String {
-        let overlay = self.documents_overlay();
-        let (errors, warnings) = if let Some(base) = file_uri_base(uri) {
-            match manifest_diagnostic(&base) {
-                Some(diagnostic) => (vec![diagnostic], Vec::new()),
-                None => {
-                    let session = self.sessions.entry(uri.to_string()).or_default();
-                    install_lsp_stdlib(session);
-                    check_session_loader(session, base, overlay);
-                    let errors = session.check_diagnostics(source).err().unwrap_or_default();
-                    let warnings = if errors.is_empty() {
-                        session.lint(source).ok().unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    (errors, warnings)
+    fn collect_diagnostics(
+        sessions: &mut HashMap<String, Session>,
+        documents: &HashMap<String, String>,
+        uri: &str,
+        source: &str,
+        overlay: &Rc<HashMap<PathBuf, String>>,
+        grouped: &mut HashMap<String, Vec<String>>,
+    ) {
+        let entries = grouped.entry(uri.to_string()).or_default();
+        let base = file_uri_base(uri);
+        if let Some(diagnostic) = base.as_deref().and_then(manifest_diagnostic) {
+            entries.push(diagnostic_json(&diagnostic, source, false));
+            return;
+        }
+
+        let session = sessions.entry(uri.to_string()).or_default();
+        install_lsp_stdlib(session);
+        if let Some(base) = base {
+            check_session_loader(session, base, overlay.clone());
+        }
+        match session.check_diagnostics(source) {
+            Ok(()) => {
+                for warning in session.lint(source).unwrap_or_default() {
+                    entries.push(lint_warning_json(&warning, source));
                 }
             }
-        } else {
-            let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
-            let errors = runtime
-                .check_source_diagnostics(source)
-                .err()
-                .unwrap_or_default();
-            let warnings = if errors.is_empty() {
-                runtime.lint(source).ok().unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            (errors, warnings)
-        };
-        let mut entries: Vec<String> = Vec::with_capacity(errors.len() + warnings.len());
-        for diagnostic in &errors {
-            entries.push(diagnostic_json(diagnostic, source));
+            Err(errors) => {
+                let graph = session.module_graph();
+                for diagnostic in errors {
+                    let (target, text, virtual_source) = match &diagnostic.source {
+                        Some(location) => {
+                            let path = Path::new(&location.name);
+                            let text = graph.source_named(&location.name);
+                            if let Some(text) = text.filter(|_| path.is_absolute()) {
+                                let target = documents
+                                    .keys()
+                                    .find(|open| file_uri_path(open).as_deref() == Some(path))
+                                    .cloned()
+                                    .unwrap_or_else(|| path_to_file_uri(path));
+                                (target, text, false)
+                            } else {
+                                (uri.to_string(), text.unwrap_or(source), true)
+                            }
+                        }
+                        None => (uri.to_string(), source, false),
+                    };
+                    grouped.entry(target).or_default().push(diagnostic_json(
+                        &diagnostic,
+                        text,
+                        virtual_source,
+                    ));
+                }
+            }
         }
-        for warning in &warnings {
-            entries.push(lint_warning_json(warning, source));
-        }
-        let diagnostics = entries.join(",");
-        format!(
-            "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{}\",\"diagnostics\":[{diagnostics}]}}}}",
-            json_escape(uri)
-        )
     }
 }
 
@@ -1118,12 +1112,6 @@ fn doc_comment_for_top_level(source: &str, name: &str) -> Option<String> {
         pending.clear();
     }
     None
-}
-
-fn stable_hash(value: impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
 }
 
 fn todo_marker_range(source: &str) -> Option<(usize, usize)> {
@@ -1181,7 +1169,7 @@ fn semantic_tokens_for_line(line_number: u32, line: &str, tokens: &mut Vec<Seman
             tokens.push(SemanticToken {
                 line: line_number,
                 start: character,
-                length: line[byte..].chars().count() as u32,
+                length: line[byte..].encode_utf16().count() as u32,
                 token_type: SEMANTIC_TOKEN_COMMENT,
                 modifiers: 0,
             });
@@ -1209,7 +1197,7 @@ fn semantic_tokens_for_line(line_number: u32, line: &str, tokens: &mut Vec<Seman
                     .next()
                     .expect("byte index stays on a char boundary");
                 byte += current.len_utf8();
-                character += 1;
+                character += current.len_utf16() as u32;
                 if current == '"' && !escaped {
                     break;
                 }
@@ -1322,7 +1310,7 @@ fn semantic_tokens_for_line(line_number: u32, line: &str, tokens: &mut Vec<Seman
         }
 
         byte += ch.len_utf8();
-        character += 1;
+        character += ch.len_utf16() as u32;
         if !matches!(ch, '<' | '>' | '[' | ']' | ',' | ':' | '.') {
             pending_declaration = None;
         }
@@ -1501,33 +1489,15 @@ fn lint_warning_json(warning: &LintWarning, source: &str) -> String {
     )
 }
 
-fn check_session_loader(session: &mut Session, base: PathBuf, overlay: HashMap<PathBuf, String>) {
+fn check_session_loader(
+    session: &mut Session,
+    base: PathBuf,
+    overlay: Rc<HashMap<PathBuf, String>>,
+) {
     let search_paths = manifest_search_paths(&base);
     let external_modules = external_modules_for_base(&base).unwrap_or_default();
-    session.set_module_loader(move |specifier| {
-        if let Some(source) = std_module_source(specifier)? {
-            return Ok(source.to_string());
-        }
-        let primary = base.join(specifier);
-        if let Some(source) = overlay.get(&primary) {
-            return Ok(source.clone());
-        }
-        if primary.is_file() {
-            return read_module(&primary);
-        }
-        for search in &search_paths {
-            let candidate = search.join(specifier);
-            if let Some(source) = overlay.get(&candidate) {
-                return Ok(source.clone());
-            }
-            if candidate.is_file() {
-                return read_module(&candidate);
-            }
-        }
-        if let Some(source) = load_external_module(specifier, &external_modules)? {
-            return Ok(source);
-        }
-        read_module(&primary)
+    session.set_module_source_loader(move |specifier| {
+        load_module_source(specifier, &base, &search_paths, &overlay, &external_modules)
     });
 }
 
@@ -1622,16 +1592,6 @@ fn collect_nox_files(dir: &Path, files: &mut Vec<PathBuf>) {
 fn manifest_diagnostic(base: &Path) -> Option<Diagnostic> {
     let probe = base.join("probe.nox");
     Manifest::discover(&probe).err()
-}
-
-fn read_module(path: &Path) -> Result<String, Diagnostic> {
-    fs::read_to_string(path).map_err(|err| {
-        Diagnostic::new(
-            format!("failed to load module '{}': {err}", path.display()),
-            Span { start: 0, end: 0 },
-        )
-        .with_code("module.not-found")
-    })
 }
 
 fn completion_item(label: &str, kind: u8) -> String {
@@ -2415,22 +2375,68 @@ fn identifier_ranges(source: &str, name: &str) -> Vec<(usize, usize)> {
 }
 
 fn file_uri_base(uri: &str) -> Option<PathBuf> {
-    let path = uri.strip_prefix("file://")?;
-    Path::new(path).parent().map(Path::to_path_buf)
+    file_uri_path(uri)?.parent().map(Path::to_path_buf)
 }
 
 fn file_uri_path(uri: &str) -> Option<PathBuf> {
-    uri.strip_prefix("file://").map(PathBuf::from)
+    let uri_path = uri.strip_prefix("file://")?;
+    let mut path = Vec::with_capacity(uri_path.len());
+    let mut bytes = uri_path.bytes();
+    while let Some(byte) = bytes.next() {
+        let decoded = if byte == b'%' {
+            let high = (bytes.next()? as char).to_digit(16)? as u8;
+            let low = (bytes.next()? as char).to_digit(16)? as u8;
+            high << 4 | low
+        } else {
+            byte
+        };
+        path.push(decoded);
+    }
+    let path = String::from_utf8(path).ok()?;
+    let path = match path.as_bytes() {
+        [b'/', b'a'..=b'z' | b'A'..=b'Z', b':', b'/', ..] if cfg!(windows) => &path[1..],
+        _ => &path,
+    };
+    Some(PathBuf::from(path))
 }
 
 fn path_to_file_uri(path: &Path) -> String {
-    format!("file://{}", path.display())
+    let path = path.to_string_lossy();
+    let mut uri = String::from("file://");
+    if cfg!(windows) && !path.starts_with(['/', '\\']) {
+        uri.push('/');
+    }
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    for byte in path.bytes() {
+        match byte {
+            b'\\' if cfg!(windows) => uri.push('/'),
+            b'/' | b':' | b'-' | b'.' | b'_' | b'~' => uri.push(byte as char),
+            byte if byte.is_ascii_alphanumeric() => uri.push(byte as char),
+            _ => {
+                uri.push('%');
+                uri.push(HEX[(byte >> 4) as usize] as char);
+                uri.push(HEX[(byte & 15) as usize] as char);
+            }
+        }
+    }
+    uri
 }
 
-fn diagnostic_json(diagnostic: &Diagnostic, source: &str) -> String {
-    let (start_line, start_character) = line_character(source, diagnostic.span.start);
-    let (end_line, end_character) = line_character(source, diagnostic.span.end);
-    let message = diagnostic_message_with_stack(diagnostic);
+fn diagnostic_json(diagnostic: &Diagnostic, source: &str, virtual_source: bool) -> String {
+    let span = if virtual_source {
+        Span { start: 0, end: 0 }
+    } else {
+        diagnostic.span
+    };
+    let (start_line, start_character) = line_character(source, span.start);
+    let (end_line, end_character) = line_character(source, span.end);
+    let mut message = diagnostic_message_with_stack(diagnostic);
+    if let Some(location) = diagnostic.source.as_ref().filter(|_| virtual_source) {
+        message = format!(
+            "{}:{}:{}: {message}",
+            location.name, location.line, location.column
+        );
+    }
     let data = lsp_diagnostic_data(
         "error",
         diagnostic.code,
@@ -2660,7 +2666,7 @@ fn line_character(source: &str, byte_offset: usize) -> (usize, usize) {
             line += 1;
             character = 0;
         } else {
-            character += 1;
+            character += ch.len_utf16();
         }
     }
     (line, character)
@@ -2677,7 +2683,7 @@ fn byte_offset(source: &str, target_line: usize, target_character: usize) -> Opt
             line += 1;
             character = 0;
         } else {
-            character += 1;
+            character += ch.len_utf16();
         }
     }
     if line == target_line && character == target_character {

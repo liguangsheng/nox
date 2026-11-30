@@ -71,6 +71,13 @@ The `nox watch` command wraps a single subcommand (`check`, `test`, or `run`) an
 
 Machine-readable command output uses versioned schemas such as `nox.check.v1`, `nox.test.v1`, and `nox.project-check.v1`. Diagnostic `code` values are intended for tools and editors; see [Diagnostics](diagnostics.md). Runtime diagnostics may include an optional `stack_frames` array; old consumers can ignore this additive field.
 
+In `nox check --json`, `diagnostics[].file` is the checked entry file.
+`source.name` identifies where the diagnostic occurred, and `span` contains byte offsets
+in that source. Each runtime stack frame likewise uses its own call site's source.
+
+CLI and LSP formatting preserve `//` and `///` line comments. If comments cannot
+be placed reliably in formatted code, the formatter returns the original text.
+
 `nox test --json` emits `nox.test.v1`. Each test record includes `file`, `name`,
 `ok`, `attempts`, `retried`, `duration_us`, `stdout`, `stderr`, `diagnostic`,
 `snapshot_diff`, `kind`, and `mock_events`.
@@ -200,6 +207,10 @@ generator/template/input-hash/source-map/source-map-hash/command metadata. This
 note does not execute the generator, read or interpret the source map, or remap
 diagnostics, definition, rename, formatting, or semantic tokens to the template.
 Diagnostics include `data.trace_id` for tool correlation.
+The server publishes diagnostics for imported local files under their own URIs
+using UTF-16 positions, even if the files are not open. Opening, changing, or
+closing documents refreshes diagnostics and clears stale errors. Diagnostics for
+virtual modules appear on the entry document and name the originating module.
 `textDocument/semanticTokens/full` returns a lexical semantic-token stream for
 open documents. The legend covers namespace aliases, type names, functions,
 variables, keywords, strings, numbers, and comments, with declaration, readonly,

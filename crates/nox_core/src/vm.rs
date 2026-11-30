@@ -93,8 +93,10 @@ impl Drop for CallGuard {
     }
 }
 
-pub(crate) struct Vm {
+#[derive(Clone)]
+pub(crate) struct Vm<'a> {
     env: Env,
+    sources: &'a crate::SourceMap,
     instruction_budget: Rc<RefCell<Option<usize>>>,
     heap: Rc<RefCell<GcHeap>>,
     profile: Option<Rc<RefCell<ProfileReport>>>,
@@ -106,14 +108,16 @@ pub(crate) struct Vm {
     max_heap_objects: Option<usize>,
 }
 
-impl Vm {
+impl<'a> Vm<'a> {
     pub(crate) fn new(
         env: Env,
         instruction_budget: Option<usize>,
         heap: Rc<RefCell<GcHeap>>,
+        sources: &'a crate::SourceMap,
     ) -> Self {
         Self {
             env,
+            sources,
             instruction_budget: Rc::new(RefCell::new(instruction_budget)),
             heap,
             profile: None,
@@ -126,24 +130,8 @@ impl Vm {
         }
     }
 
-    pub(crate) fn new_profiled(
-        env: Env,
-        instruction_budget: Option<usize>,
-        heap: Rc<RefCell<GcHeap>>,
-        profile: Rc<RefCell<ProfileReport>>,
-    ) -> Self {
-        Self {
-            env,
-            instruction_budget: Rc::new(RefCell::new(instruction_budget)),
-            heap,
-            profile: Some(profile),
-            call_depth: Rc::new(RefCell::new(0)),
-            max_call_depth: None,
-            max_string_length: None,
-            max_array_length: None,
-            max_map_entries: None,
-            max_heap_objects: None,
-        }
+    pub(crate) fn set_profile(&mut self, profile: Option<Rc<RefCell<ProfileReport>>>) {
+        self.profile = profile;
     }
 
     pub(crate) fn set_max_call_depth(&mut self, max: Option<usize>) {
@@ -166,50 +154,15 @@ impl Vm {
         self.max_heap_objects = max;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn with_shared_state(
-        env: Env,
-        instruction_budget: Rc<RefCell<Option<usize>>>,
-        heap: Rc<RefCell<GcHeap>>,
-        profile: Option<Rc<RefCell<ProfileReport>>>,
-        call_depth: Rc<RefCell<usize>>,
-        max_call_depth: Option<usize>,
-        max_string_length: Option<usize>,
-        max_array_length: Option<usize>,
-        max_map_entries: Option<usize>,
-        max_heap_objects: Option<usize>,
-    ) -> Self {
-        Self {
-            env,
-            instruction_budget,
-            heap,
-            profile,
-            call_depth,
-            max_call_depth,
-            max_string_length,
-            max_array_length,
-            max_map_entries,
-            max_heap_objects,
-        }
-    }
-
     pub(crate) fn execute(&mut self, module: &BytecodeModule) -> Result<Control, Diagnostic> {
         self.execute_instructions(module)
     }
 
     fn execute_child(&self, module: &BytecodeModule, env: Env) -> Result<Control, Diagnostic> {
-        Vm::with_shared_state(
+        Self {
             env,
-            self.instruction_budget.clone(),
-            self.heap.clone(),
-            self.profile.clone(),
-            self.call_depth.clone(),
-            self.max_call_depth,
-            self.max_string_length,
-            self.max_array_length,
-            self.max_map_entries,
-            self.max_heap_objects,
-        )
+            ..self.clone()
+        }
         .execute(module)
     }
 
@@ -535,13 +488,17 @@ impl Vm {
 
     fn record_statement_coverage(&self, span: Span) {
         if let Some(profile) = &self.profile {
-            profile.borrow_mut().record_statement(span);
+            profile
+                .borrow_mut()
+                .record_statement(self.sources.local_span(span));
         }
     }
 
     fn record_branch_coverage(&self, span: Span, condition_value: bool) {
         if let Some(profile) = &self.profile {
-            profile.borrow_mut().record_branch(span, condition_value);
+            profile
+                .borrow_mut()
+                .record_branch(self.sources.local_span(span), condition_value);
         }
     }
 
@@ -554,9 +511,13 @@ impl Vm {
         status: Option<&str>,
     ) {
         if let Some(profile) = &self.profile {
-            profile
-                .borrow_mut()
-                .record_host_callback(name, phase, span, elapsed, status);
+            profile.borrow_mut().record_host_callback(
+                name,
+                phase,
+                self.sources.local_span(span),
+                elapsed,
+                status,
+            );
         }
     }
 
@@ -759,7 +720,13 @@ impl Vm {
                         return Err(Diagnostic::new("'await' expects task value", *span)
                             .with_code("async.await-non-task"));
                     };
-                    let payload = task.await_value(*span)?;
+                    let local_span = self.sources.local_span(*span);
+                    let payload = task.await_value(local_span).map_err(|mut error| {
+                        if local_span != *span && error.source.is_none() {
+                            error.span = *span;
+                        }
+                        error
+                    })?;
                     self.track_heap_value(&payload, *span)?;
                     stack.push(payload);
                 }
@@ -1506,15 +1473,14 @@ impl Vm {
                     if err.code == "error" {
                         err.code = "host.callback";
                     }
-                    let err = if err.message.contains("host function")
-                        || err.message.contains("host callback")
+                    if !err.message.contains("host function")
+                        && !err.message.contains("host callback")
                     {
-                        err
-                    } else {
                         err.message = format!("host function '{}': {}", function.name, err.message);
+                    }
+                    if err.source.is_none() {
                         err.span = span;
-                        err
-                    };
+                    }
                     err.with_host_stack_frame(function.name.clone(), span)
                 })?;
                 let actual = value_type(&value);

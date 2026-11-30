@@ -52,6 +52,171 @@ fn lsp_position(source: &str, byte_offset: usize) -> (usize, usize) {
 }
 
 #[test]
+fn check_and_lsp_locate_errors_in_imported_files() {
+    let dir = std::env::temp_dir().join(format!("nox import diagnostic-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.nox");
+    let helper = dir.join("helper%.nox");
+    let entry = "import \"helper%.nox\" as helper;\nhelper.answer();\n";
+    let bad =
+        "export fn answer() -> int {\n    let _label: str = \"\u{1F680}\"; return \"bad\";\n}\n";
+    let start = bad.find("\"bad\"").unwrap();
+    let column = bad[..start].rsplit('\n').next().unwrap();
+    let good = "export fn answer() -> int { return 7; }\n";
+    fs::write(&main, entry).unwrap();
+    fs::write(&helper, bad).unwrap();
+
+    let check = nox_command()
+        .args(["check", "--json"])
+        .arg(&main)
+        .output()
+        .unwrap();
+    assert_eq!(check.status.code(), Some(1));
+    let stdout = String::from_utf8(check.stdout).unwrap();
+    let main_name = json_escape(&main.to_string_lossy());
+    let helper_name = json_escape(&helper.to_string_lossy());
+    assert!(
+        stdout.contains(&format!(r#""file":"{main_name}""#)),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!(
+        r#""span":{{"start":{start},"end":{}}},"source":{{"name":"{helper_name}","line":2,"column":{}}}"#,
+        start + 5, column.len() + 1
+    )), "{stdout}");
+
+    let file_uri = |path: &std::path::Path| {
+        let path = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('%', "%25")
+            .replace(' ', "%20");
+        let prefix = if path.starts_with('/') {
+            "file://"
+        } else {
+            "file:///"
+        };
+        format!("{prefix}{path}")
+    };
+    let main_uri = file_uri(&main);
+    let helper_uri = file_uri(&helper);
+    let open = |uri: &str, text: &str| {
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"nox","version":1,"text":"{}"}}}}}}"#,
+            json_escape(text)
+        ))
+    };
+    let close = |uri: &str| {
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didClose","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+        ))
+    };
+    let input = [
+        lsp_frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
+        open(&main_uri, entry),
+        open(&helper_uri, bad),
+        lsp_frame(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"textDocument":{{"uri":"{helper_uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}}}"#, json_escape(good))),
+        close(&helper_uri),
+        close(&main_uri),
+        lsp_frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#),
+        lsp_frame(r#"{"jsonrpc":"2.0","method":"exit","params":null}"#),
+    ].join("");
+    let mut child = nox_command()
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let helper_tag = format!(r#""uri":"{helper_uri}","diagnostics":"#);
+    let main_tag = format!(r#""uri":"{main_uri}","diagnostics":"#);
+    let diagnostic_code = r#""code":"type.mismatch""#;
+    let helper_reports = stdout
+        .lines()
+        .filter(|line| line.contains(&helper_tag))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        helper_reports
+            .iter()
+            .map(|report| report.matches(diagnostic_code).count())
+            .collect::<Vec<_>>(),
+        [1, 1, 0, 1, 0],
+        "{stdout}"
+    );
+    let column = column.encode_utf16().count();
+    assert!(helper_reports[0].contains(&format!(
+        r#""range":{{"start":{{"line":1,"character":{column}}},"end":{{"line":1,"character":{}}}}}"#,
+        column + 5
+    )), "{stdout}");
+    assert!(
+        stdout
+            .lines()
+            .filter(|line| line.contains(&main_tag))
+            .all(|line| !line.contains(diagnostic_code)),
+        "{stdout}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn trace_reports_stdlib_and_entry_stack_sources() {
+    let dir = std::env::temp_dir().join(format!("nox-trace-sources-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("main.nox");
+    fs::write(
+        &script,
+        "import \"std/env.nox\" as env;\n\nenv.try_get(\"NOX_TEST_ENV\");\n",
+    )
+    .unwrap();
+
+    let output = nox_command()
+        .args(["trace", "--ndjson"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let diagnostic = stdout
+        .lines()
+        .find(|line| line.contains(r#""event":"diagnostic""#))
+        .unwrap();
+    assert!(
+        diagnostic.contains(r#""source":{"name":"std/env.nox","line":6,"column":12}"#),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains(&format!(
+            r#""source":{{"name":"{}","line":3,"column":1}}"#,
+            json_escape(&script.to_string_lossy())
+        )),
+        "{diagnostic}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn health_check_runs_with_default_cli_permissions() {
+    let project = fixture("examples/projects/health-check");
+    for args in [&["run"][..], &["run", "src/main.nox"]] {
+        let output = nox_command()
+            .args(args)
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert_eq!(output.stdout, b"health-check: ok\n");
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
 fn run_prints_final_value() {
     for (path, expected) in [
         ("examples/arrays.nox", "40\n"),
@@ -3921,6 +4086,33 @@ fn fmt_write_rewrites_files_in_place() {
 }
 
 #[test]
+fn fmt_write_preserves_comments_and_doc_output() {
+    let dir = std::env::temp_dir().join(format!("nox-cli-fmt-comments-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("comments.nox");
+    fs::write(
+        &path,
+        "/// Adds one.\nexport fn add(n:int)->int{return n+1; // sum\n}\n",
+    )
+    .unwrap();
+
+    let output = nox_command()
+        .args(["fmt", "--write"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "/// Adds one.\nexport fn add(n: int) -> int {\n    return n + 1; // sum\n}\n"
+    );
+    let doc = nox_command().arg("doc").arg(&path).output().unwrap();
+    assert!(doc.status.success(), "{:?}", doc);
+    assert!(String::from_utf8_lossy(&doc.stdout).contains("Adds one."));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn fmt_default_rejects_multiple_files() {
     let dir = std::env::temp_dir().join(format!(
         "nox-cli-fmt-multi-stdout-{}-{}",
@@ -4429,7 +4621,7 @@ fn lsp_publishes_lint_warnings_with_severity_2() {
 
 #[test]
 fn lsp_formatting_returns_full_document_edit() {
-    let source = "let value:int=1+2;value;";
+    let source = "/// Value.\nlet value:int=1+2; // sum\nvalue;";
     let input = [
         lsp_frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
         lsp_frame(&format!(
@@ -4460,7 +4652,8 @@ fn lsp_formatting_returns_full_document_edit() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("\"id\":2"));
-    assert!(stdout.contains("\"newText\":\"let value: int = 1 + 2;\\n\\nvalue;\\n\""));
+    assert!(stdout
+        .contains("\"newText\":\"/// Value.\\nlet value: int = 1 + 2; // sum\\n\\nvalue;\\n\""));
     assert!(stdout.contains("\"start\":{\"line\":0,\"character\":0}"));
 }
 

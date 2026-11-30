@@ -669,6 +669,76 @@ fn loads_repeated_import_once() {
 }
 
 #[test]
+fn imported_diagnostics_use_module_local_offsets() {
+    let mut engine = Engine::new();
+    let entry = "import \"lib.nox\" as lib;\nlib.answer();\n";
+    for (text, token, message) in [
+        ("// library\n@", "@", "unexpected character"),
+        ("// library\nlet value: int = ;", ";", "expected expression"),
+        (
+            "// library\nexport fn answer() -> int { return \"x\"; }",
+            "\"x\"",
+            "expected int, got str",
+        ),
+        (
+            "// library\nexport fn answer() -> str { return \"${  not_defined}\"; }",
+            "not_defined",
+            "undefined variable",
+        ),
+    ] {
+        engine.set_module_source_loader(move |_| Ok(ModuleSource::new("src/lib.nox", text)));
+        let errors = engine.check_diagnostics(entry).unwrap_err();
+        let error = &errors[0];
+        assert!(error.message.contains(message), "{error:?}");
+        let start = text.find(token).unwrap();
+        assert_eq!(
+            error.span,
+            Span {
+                start,
+                end: start + token.len()
+            }
+        );
+        let location = error.source.as_ref().unwrap();
+        assert_eq!(location.name, "src/lib.nox");
+        assert_eq!(
+            (location.line, location.column),
+            (2, start - text.find('\n').unwrap())
+        );
+    }
+}
+
+#[test]
+fn imported_stack_frames_locate_each_call_site() {
+    let mut engine = Engine::new();
+    let entry = "import \"wrapper.nox\";\n\nwrap();\n";
+    let wrapper = "import \"math.nox\";\n\nexport fn wrap() -> int { return divide(32); }\n";
+    let math = "// math\n\nexport fn divide(n: int) -> int { return n / 0; }\n";
+    engine.set_module_loader(move |specifier| match specifier {
+        "wrapper.nox" => Ok(wrapper.to_string()),
+        "math.nox" => Ok(math.to_string()),
+        _ => unreachable!(),
+    });
+
+    let error = engine
+        .eval(entry)
+        .unwrap_err()
+        .with_fallback_source("main.nox", entry);
+    assert_eq!(error.code, "runtime.division-by-zero");
+    assert_eq!(error.source.as_ref().unwrap().name, "math.nox");
+    assert_eq!(&math[error.span.start..error.span.end], "n / 0");
+    let frames = &error.stack_frames;
+    assert_eq!(frames.len(), 2);
+    for (frame, name, text, expression) in [
+        (&frames[0], "wrapper.nox", wrapper, "divide(32)"),
+        (&frames[1], "main.nox", entry, "wrap()"),
+    ] {
+        let location = frame.source.as_ref().unwrap();
+        assert_eq!((location.name.as_str(), location.line), (name, 3));
+        assert_eq!(&text[frame.span.start..frame.span.end], expression);
+    }
+}
+
+#[test]
 fn session_reuses_module_source_across_calls() {
     let mut session = Session::new();
     let load_count = std::rc::Rc::new(std::cell::RefCell::new(0));

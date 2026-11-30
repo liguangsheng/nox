@@ -6,15 +6,23 @@ use crate::{
 };
 
 pub(crate) fn parse(tokens: Vec<Token>) -> Result<Module, Diagnostic> {
-    parse_all(tokens).map_err(|mut diagnostics| diagnostics.remove(0))
+    parse_tokens(&tokens)
+}
+
+pub(crate) fn parse_tokens(tokens: &[Token]) -> Result<Module, Diagnostic> {
+    parse_borrowed(tokens).map_err(|mut diagnostics| diagnostics.remove(0))
 }
 
 pub(crate) fn parse_all(tokens: Vec<Token>) -> Result<Module, Vec<Diagnostic>> {
+    parse_borrowed(&tokens)
+}
+
+fn parse_borrowed(tokens: &[Token]) -> Result<Module, Vec<Diagnostic>> {
     Parser::new(tokens).parse()
 }
 
-struct Parser {
-    tokens: Vec<Token>,
+struct Parser<'a> {
+    tokens: &'a [Token],
     current: usize,
     diagnostics: Vec<Diagnostic>,
     type_params: Vec<std::collections::HashSet<String>>,
@@ -30,8 +38,8 @@ const MAX_UNARY_DEPTH: usize = 128;
 
 type FunctionTypeParams = (Vec<String>, Vec<Vec<ConstraintMarker>>, Vec<Vec<String>>);
 
-impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
+impl<'a> Parser<'a> {
+    fn new(tokens: &'a [Token]) -> Self {
         Self {
             tokens,
             current: 0,
@@ -1430,11 +1438,8 @@ impl Parser {
         let mut tokens = lex(source).map_err(|err| {
             Diagnostic::new(err.message, source_span).with_code("string.interpolation")
         })?;
-        for token in &mut tokens {
-            token.span.start += source_span.start;
-            token.span.end += source_span.start;
-        }
-        let mut parser = Parser::new(tokens);
+        crate::lexer::shift_tokens(&mut tokens, source_span.start);
+        let mut parser = Parser::new(&tokens);
         let expr = parser.expression().map_err(|err| {
             Diagnostic::new(err.message, source_span).with_code("string.interpolation")
         })?;

@@ -12,8 +12,8 @@ use std::{
 };
 
 use nox_core::{
-    Array, Diagnostic, Engine, HostFunctionBuilder, JsonValue, LintWarning, Map, ProfileReport,
-    Span, TestModuleResult, Type, Value,
+    Array, Diagnostic, Engine, HostFunctionBuilder, JsonValue, LintWarning, Map, ModuleSource,
+    ProfileReport, Span, TestModuleResult, Type, Value,
 };
 
 pub mod dap;
@@ -967,14 +967,14 @@ impl Runtime {
         let path = path.as_ref();
         let source = self.prepare_file_source(path)?;
         self.profile(&source)
-            .map_err(|err| err.with_source(path.display().to_string(), &source))
+            .map_err(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
     }
 
     pub fn eval_file(&mut self, path: impl AsRef<Path>) -> Result<Value, Diagnostic> {
         let path = path.as_ref();
         let source = self.prepare_file_source(path)?;
         self.eval(&source)
-            .map_err(|err| err.with_source(path.display().to_string(), &source))
+            .map_err(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
     }
 
     pub fn check_file(&mut self, path: impl AsRef<Path>) -> Result<(), Diagnostic> {
@@ -982,7 +982,7 @@ impl Runtime {
         let source = self.prepare_file_source(path)?;
         self.engine
             .check(&source)
-            .map_err(|err| err.with_source(path.display().to_string(), &source))
+            .map_err(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
     }
 
     pub fn check_file_diagnostics(
@@ -996,7 +996,7 @@ impl Runtime {
             .map_err(|diagnostics| {
                 diagnostics
                     .into_iter()
-                    .map(|err| err.with_source(path.display().to_string(), &source))
+                    .map(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
                     .collect()
             })
     }
@@ -1016,7 +1016,7 @@ impl Runtime {
             for test in &mut result.tests {
                 if let Some(diagnostic) = test.diagnostic.take() {
                     test.diagnostic =
-                        Some(diagnostic.with_source(path.display().to_string(), &source));
+                        Some(diagnostic.with_fallback_source(&path.to_string_lossy(), &source));
                 }
             }
             result
@@ -1031,7 +1031,7 @@ impl Runtime {
                 .borrow_mut()
                 .remove_tasks_created_since(first_task_id);
         }
-        result.map_err(|err| err.with_source(path.display().to_string(), &source))
+        result.map_err(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
     }
 
     pub fn check_source_diagnostics(&mut self, source: &str) -> Result<(), Vec<Diagnostic>> {
@@ -1081,7 +1081,7 @@ impl Runtime {
         let source = self.prepare_file_source(path)?;
         self.engine
             .inspect_bytecode(&source)
-            .map_err(|err| err.with_source(path.display().to_string(), &source))
+            .map_err(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
     }
 
     pub fn inspect_bytecode_file_compact(
@@ -1092,7 +1092,7 @@ impl Runtime {
         let source = self.prepare_file_source(path)?;
         self.engine
             .inspect_bytecode_compact(&source)
-            .map_err(|err| err.with_source(path.display().to_string(), &source))
+            .map_err(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
     }
 
     pub fn format_file(&mut self, path: impl AsRef<Path>) -> Result<String, Diagnostic> {
@@ -1186,25 +1186,12 @@ impl Runtime {
         search_paths: Vec<PathBuf>,
         external_modules: Vec<ExternalModuleDependency>,
     ) {
-        self.engine.set_module_loader(move |specifier| {
-            if let Some(source) = std_module_source(specifier)? {
-                return Ok(source.to_string());
-            }
-            let primary = base.join(specifier);
-            if primary.is_file() {
-                return read_module(&primary);
-            }
-            for search in &search_paths {
-                let candidate = search.join(specifier);
-                if candidate.is_file() {
-                    return read_module(&candidate);
-                }
-            }
-            if let Some(source) = load_external_module(specifier, &external_modules)? {
-                return Ok(source);
-            }
-            read_module(&primary)
-        });
+        self.set_import_base_with_overlay_and_external(
+            base,
+            search_paths,
+            HashMap::new(),
+            external_modules,
+        );
     }
 
     fn set_import_base_with_overlay_and_external(
@@ -1214,32 +1201,39 @@ impl Runtime {
         overlay: HashMap<PathBuf, String>,
         external_modules: Vec<ExternalModuleDependency>,
     ) {
-        self.engine.set_module_loader(move |specifier| {
-            if let Some(source) = std_module_source(specifier)? {
-                return Ok(source.to_string());
-            }
-            let primary = base.join(specifier);
-            if let Some(source) = overlay.get(&primary) {
-                return Ok(source.clone());
-            }
-            if primary.is_file() {
-                return read_module(&primary);
-            }
-            for search in &search_paths {
-                let candidate = search.join(specifier);
-                if let Some(source) = overlay.get(&candidate) {
-                    return Ok(source.clone());
-                }
-                if candidate.is_file() {
-                    return read_module(&candidate);
-                }
-            }
-            if let Some(source) = load_external_module(specifier, &external_modules)? {
-                return Ok(source);
-            }
-            read_module(&primary)
+        self.engine.set_module_source_loader(move |specifier| {
+            load_module_source(specifier, &base, &search_paths, &overlay, &external_modules)
         });
     }
+}
+
+pub(crate) fn load_module_source(
+    specifier: &str,
+    base: &Path,
+    search_paths: &[PathBuf],
+    overlay: &HashMap<PathBuf, String>,
+    external_modules: &[ExternalModuleDependency],
+) -> Result<ModuleSource, Diagnostic> {
+    if let Some(source) = std_module_source(specifier)? {
+        return Ok(ModuleSource::new(specifier, source));
+    }
+    for dir in std::iter::once(base).chain(search_paths.iter().map(PathBuf::as_path)) {
+        let path = dir.join(specifier);
+        if let Some(source) = overlay.get(&path) {
+            return Ok(ModuleSource::new(path.to_string_lossy(), source.as_str()));
+        }
+        if path.is_file() {
+            return read_module_source(&path);
+        }
+    }
+    if let Some(source) = load_external_module(specifier, external_modules)? {
+        return Ok(ModuleSource::new(specifier, source));
+    }
+    read_module_source(&base.join(specifier))
+}
+
+fn read_module_source(path: &Path) -> Result<ModuleSource, Diagnostic> {
+    read_module(path).map(|text| ModuleSource::new(path.to_string_lossy(), text))
 }
 
 fn import_context_for_base(

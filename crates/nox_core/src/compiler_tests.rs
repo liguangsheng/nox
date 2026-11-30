@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn formatter_preserves_comments_and_layout() {
+    let engine = Engine::new();
+    let cases = [
+        (
+            "/// Adds one.\nfn add(n:int)->int{\n// before\nreturn n+1; // after\n// inside\n}\n// eof",
+            "/// Adds one.\nfn add(n: int) -> int {\n    // before\n    return n + 1; // after\n    // inside\n}\n// eof\n",
+        ),
+        (
+            "record User{ name:str // field\n}\n\n/// Usage.\nlet url:str=r\"https://nox\";",
+            "record User {\n    name: str, // field\n}\n\n/// Usage.\nlet url: str = \"https://nox\";\n",
+        ),
+        (
+            "let values:[int]=[1, // first\n2,\n// third\n3];",
+            "let values: [int] = [1, // first\n    2,\n    // third\n    3];\n",
+        ),
+        (" \t// only\r\n\r\n/// comment", "// only\n\n/// comment\n"),
+        ("let s:str=\"${1 // detail}\";", "let s:str=\"${1 // detail}\";"),
+        ("let a:int=(// grouped\n1);", "let a:int=(// grouped\n1);"),
+    ];
+    for (source, expected) in cases {
+        let formatted = engine.format_source(source).unwrap();
+        assert_eq!(formatted, expected);
+        assert_eq!(engine.format_source(&formatted).unwrap(), formatted);
+    }
+}
+
+#[test]
 fn lexes_keywords_literals_and_spans() {
     let tokens =
         lex("export record User { name: str, } let answer: int = 42; answer.name; true && false || true; for i in 0..3 {} match (answer) { 42 => {} _ => {} } [1]?").unwrap();

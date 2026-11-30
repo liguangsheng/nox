@@ -140,6 +140,9 @@ let value = engine.eval(r#"
 ```
 
 import 在类型检查和编译前解析，所以导入声明和入口文件声明共享同一静态检查路径。
+`set_module_loader` 使用 import 字符串作为模块的诊断名称。宿主也可以用
+`set_module_source_loader` 返回 `ModuleSource::new(name, text)`，为诊断指定实际文件名。
+`Diagnostic::with_fallback_source` 可为入口文件补全位置，而不覆盖导入模块的来源。
 
 ## 长期 Session
 

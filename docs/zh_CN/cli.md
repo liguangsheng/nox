@@ -254,11 +254,11 @@ cargo run -p nox -- check --json tests/fixtures/type-error.nox
 
 `diagnostics[]` 元素字段：
 
-- `file`：产生该诊断的入口文件。
+- `file`：本次检查的入口文件。错误发生在导入模块时，此字段仍指向入口文件。
 - `code`：机器可读诊断类别，例如 `type.mismatch`。
 - `message`：面向人的错误说明。
-- `span`：源码 byte offset 范围。
-- `source`：文件名、1-based line 和 1-based column。
+- `span`：相对于 `source.name` 的源码 byte offset 范围。
+- `source`：错误实际所在文件的名称、1-based 行和字节列；内置模块使用 `std/*` 名称。
 - `stack_frames`：可选；运行时诊断经过脚本函数调用栈传播时出现。每个 frame 包含
   `name`、`span` 和可选 `source`，顺序为最近的调用帧在前。
 
@@ -360,8 +360,7 @@ cargo run -p nox -- fmt examples/hello.nox
 改写文件。源码无效时返回 `1`，诊断格式与其他人类可读 CLI 命令一致。stdout 形式
 一次只接受一个 `.nox` 文件，避免误把多个文件拼接到 stdout。
 
-formatter 从 AST 重新打印源码，当前不会保留源码注释。需要保留注释的工作流应暂时
-避免对含注释文件执行 `fmt --write`。
+formatter 保留普通行注释（`//`）和文档注释（`///`）。如果无法可靠地把注释放回格式化后的代码位置，则保留原文。
 
 ### `fmt --check`
 
@@ -558,10 +557,10 @@ module resolution 失败。
 LSP 会把所有已打开的 `file://` 文档作为 import overlay 注入 module loader：当
 import specifier 命中一个已经在编辑器打开的文件时，使用编辑器中的内容而不是读磁盘，
 编辑期间无需先保存。
-LSP 内部复用 `Session` / `ModuleGraph` 的源码缓存和 overlay 语义；任何 didOpen 或
-didChange 都会重新发布所有已打开文档的 diagnostics，因此被 import 文件变化后，导入它的
-打开文档也会刷新诊断。当前不做后台文件 watch，未打开文件只会在打开文档触发检查时按
-manifest/import 规则读取。
+`didOpen`、`didChange` 和 `didClose` 会重新检查已打开文档。导入文件的诊断按实际文件 URI
+发布，相同的诊断只发布一次；已修复或不再引用的诊断会清空。没有可编辑文件的模块
+（如内置模块或 Git 缓存）则在入口文档报告，并在消息中注明来源。LSP 列位置使用 UTF-16。
+未打开的文件按需从磁盘加载，不做后台文件监听。
 
 hover 使用静态类型检查结果，返回 plaintext 类型，例如 `int`、`str`、`[int]`、
 `fn(int) -> int`。对 `async fn` 调用点，hover 会显示调用侧 `task[T]` 结果，并附带

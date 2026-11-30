@@ -1,7 +1,27 @@
 use crate::{Diagnostic, Span, Token, TokenKind, TokenStringInterpolationPart};
 
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
-    Lexer::new(source).lex()
+    let mut lexer = Lexer::new(source);
+    lexer.scan()?;
+    Ok(lexer.tokens)
+}
+
+pub(crate) fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Span>), Diagnostic> {
+    let mut lexer = Lexer::new(source);
+    lexer.comments = Some(Vec::new());
+    lexer.scan()?;
+    Ok((lexer.tokens, lexer.comments.unwrap_or_default()))
+}
+
+pub(crate) fn shift_tokens(tokens: &mut [Token], offset: usize) {
+    for token in tokens {
+        token.span = token.span.shifted(offset);
+        if let TokenKind::InterpolatedString(parts) = &mut token.kind {
+            for part in parts {
+                part.span = part.span.shifted(offset);
+            }
+        }
+    }
 }
 
 struct Lexer<'a> {
@@ -10,6 +30,7 @@ struct Lexer<'a> {
     start: usize,
     current: usize,
     tokens: Vec<Token>,
+    comments: Option<Vec<Span>>,
 }
 
 impl<'a> Lexer<'a> {
@@ -20,10 +41,11 @@ impl<'a> Lexer<'a> {
             start: 0,
             current: 0,
             tokens: Vec::new(),
+            comments: None,
         }
     }
 
-    fn lex(mut self) -> Result<Vec<Token>, Diagnostic> {
+    fn scan(&mut self) -> Result<(), Diagnostic> {
         while !self.is_at_end() {
             self.start = self.current;
             self.scan_token()?;
@@ -36,7 +58,7 @@ impl<'a> Lexer<'a> {
                 end: self.source.len(),
             },
         });
-        Ok(self.tokens)
+        Ok(())
     }
 
     fn scan_token(&mut self) -> Result<(), Diagnostic> {
@@ -93,6 +115,10 @@ impl<'a> Lexer<'a> {
                 if self.match_byte(b'/') {
                     while self.peek() != b'\n' && !self.is_at_end() {
                         self.advance();
+                    }
+                    let span = self.span();
+                    if let Some(comments) = &mut self.comments {
+                        comments.push(span);
                     }
                 } else {
                     self.push(TokenKind::Slash);
@@ -267,8 +293,8 @@ impl<'a> Lexer<'a> {
                     if depth == 0 {
                         let expression_end = self.current;
                         self.advance();
-                        let expression = self.source[expression_start..expression_end].trim();
-                        if expression.is_empty() {
+                        let expression = &self.source[expression_start..expression_end];
+                        if expression.trim().is_empty() {
                             return Err(Diagnostic::new(
                                 "string interpolation placeholder cannot be empty",
                                 Span {

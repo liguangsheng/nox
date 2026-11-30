@@ -8,9 +8,11 @@ use std::{
 
 mod bytecode;
 mod ffi;
+mod format_comments;
 mod heap;
 mod lexer;
 mod parser;
+mod source_map;
 mod typecheck;
 mod vm;
 
@@ -61,6 +63,7 @@ pub use ffi::{
 use heap::GcHeap;
 use lexer::lex;
 use parser::{parse, parse_all};
+use source_map::SourceMap;
 use typecheck::TypeChecker;
 use vm::{value_type, Control, Env, EnvData, Vm};
 
@@ -75,6 +78,20 @@ impl Span {
         Self {
             start: self.start,
             end: other.end,
+        }
+    }
+
+    fn shifted(self, offset: usize) -> Self {
+        Self {
+            start: self.start + offset,
+            end: self.end + offset,
+        }
+    }
+
+    fn unshifted(self, offset: usize) -> Self {
+        Self {
+            start: self.start - offset,
+            end: self.end - offset,
         }
     }
 }
@@ -93,6 +110,17 @@ pub struct SourceLocation {
     pub name: String,
     pub line: usize,
     pub column: usize,
+}
+
+impl SourceLocation {
+    fn at(name: &str, source: &str, byte_offset: usize) -> Self {
+        let (line, column) = line_column(source, byte_offset);
+        Self {
+            name: name.to_string(),
+            line,
+            column,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,19 +163,18 @@ impl Diagnostic {
     }
 
     pub fn with_source(mut self, name: impl Into<String>, source: &str) -> Self {
-        let name = name.into();
-        self.source = Some(SourceLocation {
-            name: name.clone(),
-            line: line_column(source, self.span.start).0,
-            column: line_column(source, self.span.start).1,
-        });
+        self.source = None;
+        self.with_fallback_source(&name.into(), source)
+    }
+
+    /// Add entry-file locations without overwriting locations from imported files.
+    pub fn with_fallback_source(mut self, name: &str, source: &str) -> Self {
+        if self.source.is_none() {
+            self.source = Some(SourceLocation::at(name, source, self.span.start));
+        }
         for frame in &mut self.stack_frames {
             if frame.source.is_none() {
-                frame.source = Some(SourceLocation {
-                    name: name.clone(),
-                    line: line_column(source, frame.span.start).0,
-                    column: line_column(source, frame.span.start).1,
-                });
+                frame.source = Some(SourceLocation::at(name, source, frame.span.start));
             }
         }
         self
@@ -310,31 +337,9 @@ pub(crate) enum MapEntry {
     Spread(Expr),
 }
 
-struct ModuleUnit {
-    specifier: String,
-    module: Module,
-}
-
 struct NamespaceImport {
     specifier: String,
     members: HashMap<String, String>,
-}
-
-struct ResolvedModule {
-    imports: Vec<ModuleUnit>,
-    entry: Module,
-}
-
-impl ResolvedModule {
-    fn into_flat_module(self) -> Module {
-        let mut statements = Vec::new();
-        for unit in self.imports {
-            let _specifier = unit.specifier;
-            statements.extend(unit.module.statements);
-        }
-        statements.extend(self.entry.statements);
-        Module { statements }
-    }
 }
 
 fn imported_module_surface(specifier: &str, module: Module) -> Result<Module, Diagnostic> {
@@ -2729,7 +2734,7 @@ enum FunctionKind {
 }
 
 type HostCallback = dyn Fn(&[Value]) -> Result<Value, Diagnostic>;
-type ModuleLoader = dyn Fn(&str) -> Result<String, Diagnostic>;
+type ModuleLoader = dyn Fn(&str) -> Result<ModuleSource, Diagnostic>;
 type TaskAwaiter = dyn Fn(Span) -> Result<Value, Diagnostic>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2991,9 +2996,25 @@ pub struct TestCaseResult {
     pub mock_events: Vec<String>,
 }
 
+/// An imported module's text and the file name to use in diagnostics.
+#[derive(Clone)]
+pub struct ModuleSource {
+    name: String,
+    text: Rc<str>,
+}
+
+impl ModuleSource {
+    pub fn new(name: impl Into<String>, text: impl Into<Rc<str>>) -> Self {
+        Self {
+            name: name.into(),
+            text: text.into(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ModuleGraph {
-    cache: HashMap<String, String>,
+    cache: HashMap<String, ModuleSource>,
     overlay: HashMap<String, String>,
 }
 
@@ -3018,16 +3039,26 @@ impl ModuleGraph {
     }
 
     pub fn cached_source(&self, specifier: &str) -> Option<&str> {
-        self.cache.get(specifier).map(String::as_str)
+        self.cache.get(specifier).map(|source| source.text.as_ref())
+    }
+
+    /// Find the source snapshot used for diagnostics with this file name.
+    pub fn source_named(&self, name: &str) -> Option<&str> {
+        self.overlay.get(name).map(String::as_str).or_else(|| {
+            self.cache
+                .values()
+                .find(|source| source.name == name)
+                .map(|source| source.text.as_ref())
+        })
     }
 
     fn load(
         &mut self,
         specifier: &str,
         loader: Option<&Rc<ModuleLoader>>,
-    ) -> Result<String, Diagnostic> {
+    ) -> Result<ModuleSource, Diagnostic> {
         if let Some(source) = self.overlay.get(specifier) {
-            return Ok(source.clone());
+            return Ok(ModuleSource::new(specifier, source.as_str()));
         }
         if let Some(source) = self.cache.get(specifier) {
             return Ok(source.clone());
@@ -3057,7 +3088,7 @@ impl Session {
         let mut engine = Engine::new();
         let graph_for_loader = graph.clone();
         let loader_for_loader = module_loader.clone();
-        engine.set_module_loader(move |specifier| {
+        engine.set_module_source_loader(move |specifier| {
             let loader = loader_for_loader.borrow();
             graph_for_loader
                 .borrow_mut()
@@ -3081,6 +3112,15 @@ impl Session {
     pub fn set_module_loader<F>(&mut self, loader: F)
     where
         F: Fn(&str) -> Result<String, Diagnostic> + 'static,
+    {
+        self.set_module_source_loader(move |specifier| {
+            loader(specifier).map(|source| ModuleSource::new(specifier, source))
+        });
+    }
+
+    pub fn set_module_source_loader<F>(&mut self, loader: F)
+    where
+        F: Fn(&str) -> Result<ModuleSource, Diagnostic> + 'static,
     {
         *self.module_loader.borrow_mut() = Some(Rc::new(loader));
     }
@@ -3251,6 +3291,15 @@ impl Engine {
     where
         F: Fn(&str) -> Result<String, Diagnostic> + 'static,
     {
+        self.set_module_source_loader(move |specifier| {
+            loader(specifier).map(|source| ModuleSource::new(specifier, source))
+        });
+    }
+
+    pub fn set_module_source_loader<F>(&mut self, loader: F)
+    where
+        F: Fn(&str) -> Result<ModuleSource, Diagnostic> + 'static,
+    {
         self.module_loader = Some(Rc::new(loader));
     }
 
@@ -3294,32 +3343,45 @@ impl Engine {
     }
 
     pub fn eval(&mut self, source: &str) -> Result<Value, Diagnostic> {
-        let bytecode = self.compile_source(source)?;
-        self.execute(&bytecode)
+        let (bytecode, sources) = self.compile_source(source)?;
+        self.execute(&bytecode, &sources, None)
+            .map_err(|error| sources.locate(error))
     }
 
     pub fn profile(&mut self, source: &str) -> Result<(Value, ProfileReport), Diagnostic> {
-        let bytecode = self.compile_source(source)?;
-        self.execute_profiled(&bytecode)
+        let (bytecode, sources) = self.compile_source(source)?;
+        let profile = Rc::new(RefCell::new(ProfileReport::default()));
+        let value = self
+            .execute(&bytecode, &sources, Some(profile.clone()))
+            .map_err(|error| sources.locate(error))?;
+        let report = profile.take();
+        Ok((value, report))
     }
 
     pub fn run_tests(&mut self, source: &str) -> Result<TestModuleResult, Diagnostic> {
+        let mut sources = SourceMap::new(source);
+        let mut result = self
+            .run_tests_inner(source, &mut sources)
+            .map_err(|error| sources.locate(error))?;
+        for test in &mut result.tests {
+            test.diagnostic = test.diagnostic.take().map(|error| sources.locate(error));
+        }
+        Ok(result)
+    }
+
+    fn run_tests_inner(
+        &mut self,
+        source: &str,
+        sources: &mut SourceMap,
+    ) -> Result<TestModuleResult, Diagnostic> {
         let tokens = lex(source)?;
         let module = parse(tokens)?;
         let test_functions = collect_test_functions(&module)?;
         let lifecycle = collect_lifecycle_functions(&module)?;
-        let module = self.resolve_imports(module)?.into_flat_module();
-        TypeChecker::new_with_hosts(&self.host_functions).check_module(&module)?;
-        let bytecode = compile(&module);
-        verify(&bytecode)?;
+        let bytecode = self.compile_module(module, sources)?;
 
         let env = self.root_env();
-        let mut vm = Vm::new(env.clone(), self.instruction_budget, self.heap.clone());
-        vm.set_max_call_depth(self.max_call_stack_depth);
-        vm.set_max_string_length(self.max_string_length);
-        vm.set_max_array_length(self.max_array_length);
-        vm.set_max_map_entries(self.max_map_entries);
-        vm.set_max_heap_objects(self.max_heap_objects);
+        let mut vm = self.create_vm(env.clone(), sources);
         match vm.execute(&bytecode)? {
             Control::Value(_) | Control::Return(_) => {}
         }
@@ -3445,13 +3507,21 @@ impl Engine {
     pub fn check_diagnostics(&mut self, source: &str) -> Result<(), Vec<Diagnostic>> {
         let tokens = lex(source).map_err(|err| vec![err])?;
         let module = parse_all(tokens)?;
+        let mut sources = SourceMap::new(source);
         let module = self
-            .resolve_imports(module)
-            .map(|resolved| resolved.into_flat_module())
-            .map_err(|err| vec![err])?;
-        TypeChecker::new_with_hosts(&self.host_functions).check_module_all(&module)?;
-        let bytecode = compile(&module);
-        verify(&bytecode).map_err(|err| vec![err])
+            .resolve_imports(module, &mut sources)
+            .map_err(|err| vec![sources.locate(err)])?;
+        TypeChecker::new_with_hosts(&self.host_functions)
+            .check_module_all(&module)
+            .map_err(|errors| {
+                errors
+                    .into_iter()
+                    .map(|err| sources.locate(err))
+                    .collect::<Vec<_>>()
+            })?;
+        compile_verified(&module)
+            .map(|_| ())
+            .map_err(|err| vec![sources.locate(err)])
     }
 
     pub fn lint(&mut self, source: &str) -> Result<Vec<LintWarning>, Diagnostic> {
@@ -3461,19 +3531,30 @@ impl Engine {
     }
 
     pub fn inspect_bytecode(&mut self, source: &str) -> Result<String, Diagnostic> {
-        let bytecode = self.compile_source(source)?;
+        let (bytecode, _) = self.compile_source(source)?;
         Ok(format!("{bytecode:#?}"))
     }
 
     pub fn inspect_bytecode_compact(&mut self, source: &str) -> Result<String, Diagnostic> {
-        let bytecode = self.compile_source(source)?;
+        let (bytecode, _) = self.compile_source(source)?;
         Ok(bytecode.format_compact())
     }
 
     pub fn format_source(&self, source: &str) -> Result<String, Diagnostic> {
-        let tokens = lex(source)?;
-        let module = parse(tokens)?;
-        Ok(format_module(&module))
+        let (tokens, comments) = lexer::lex_with_comments(source)?;
+        if format_comments::has_interpolation_comments(&tokens) {
+            parse(tokens)?;
+            return Ok(source.to_string());
+        }
+        if comments.is_empty() {
+            return Ok(format_module(&parse(tokens)?));
+        }
+
+        let formatted = format_module(&parser::parse_tokens(&tokens)?);
+        Ok(
+            format_comments::restore(source, &tokens, &comments, &formatted)
+                .unwrap_or_else(|| source.to_string()),
+        )
     }
 
     pub fn hover_type(
@@ -3483,42 +3564,61 @@ impl Engine {
     ) -> Result<Option<Type>, Diagnostic> {
         let tokens = lex(source)?;
         let module = parse(tokens)?;
-        let module = self.resolve_imports(module)?.into_flat_module();
-        TypeChecker::new_hover(&self.host_functions, byte_offset).hover_type(&module)
+        let mut sources = SourceMap::new(source);
+        let module = self
+            .resolve_imports(module, &mut sources)
+            .map_err(|err| sources.locate(err))?;
+        TypeChecker::new_hover(&self.host_functions, byte_offset)
+            .hover_type(&module)
+            .map_err(|err| sources.locate(err))
     }
 
-    fn compile_source(&mut self, source: &str) -> Result<BytecodeModule, Diagnostic> {
+    fn compile_source(&self, source: &str) -> Result<(BytecodeModule, SourceMap), Diagnostic> {
         let tokens = lex(source)?;
         let module = parse(tokens)?;
-        let module = self.resolve_imports(module)?.into_flat_module();
-        TypeChecker::new_with_hosts(&self.host_functions).check_module(&module)?;
-        let bytecode = compile(&module);
-        verify(&bytecode)?;
-        Ok(bytecode)
+        let mut sources = SourceMap::new(source);
+        let bytecode = self
+            .compile_module(module, &mut sources)
+            .map_err(|err| sources.locate(err))?;
+        Ok((bytecode, sources))
     }
 
-    fn resolve_imports(&self, module: Module) -> Result<ResolvedModule, Diagnostic> {
-        let mut loaded = Vec::new();
+    fn compile_module(
+        &self,
+        module: Module,
+        sources: &mut SourceMap,
+    ) -> Result<BytecodeModule, Diagnostic> {
+        let module = self.resolve_imports(module, sources)?;
+        TypeChecker::new_with_hosts(&self.host_functions).check_module(&module)?;
+        compile_verified(&module)
+    }
+
+    fn resolve_imports(
+        &self,
+        module: Module,
+        sources: &mut SourceMap,
+    ) -> Result<Module, Diagnostic> {
         let mut loading = Vec::new();
-        let mut imports = Vec::new();
+        let mut statements = Vec::new();
         let mut namespace_surfaces = HashMap::new();
         let entry = self.resolve_imports_inner(
             module,
-            &mut loaded,
             &mut loading,
-            &mut imports,
+            &mut statements,
             &mut namespace_surfaces,
+            sources,
         )?;
-        Ok(ResolvedModule { imports, entry })
+        statements.extend(entry.statements);
+        Ok(Module { statements })
     }
 
     fn resolve_imports_inner(
         &self,
         module: Module,
-        loaded: &mut Vec<String>,
         loading: &mut Vec<String>,
-        imports: &mut Vec<ModuleUnit>,
+        imports: &mut Vec<Stmt>,
         namespace_surfaces: &mut HashMap<String, HashMap<String, String>>,
+        sources: &mut SourceMap,
     ) -> Result<Module, Diagnostic> {
         let top_level_names = module
             .statements
@@ -3546,17 +3646,15 @@ impl Engine {
                 }
             }
 
-            if loaded.iter().any(|loaded_path| loaded_path == &path) {
+            if let Some(members) = namespace_surfaces.get(&path) {
                 if let Some(alias) = alias {
-                    if let Some(members) = namespace_surfaces.get(&path) {
-                        namespaces.insert(
-                            alias,
-                            NamespaceImport {
-                                specifier: path,
-                                members: members.clone(),
-                            },
-                        );
-                    }
+                    namespaces.insert(
+                        alias,
+                        NamespaceImport {
+                            specifier: path,
+                            members: members.clone(),
+                        },
+                    );
                 }
                 continue;
             }
@@ -3570,10 +3668,20 @@ impl Engine {
                 return Err(Diagnostic::new("module import requires a loader", span));
             };
             loading.push(path.clone());
-            let source = loader(&path)?;
-            let imported = parse(lex(&source)?)?;
-            let imported =
-                self.resolve_imports_inner(imported, loaded, loading, imports, namespace_surfaces)?;
+            let source = loader(&path).map_err(|mut error| {
+                if error.source.is_none() && error.span == (Span { start: 0, end: 0 }) {
+                    error.span = span;
+                }
+                error
+            })?;
+            let imported = sources.parse_import(source)?;
+            let imported = self.resolve_imports_inner(
+                imported,
+                loading,
+                imports,
+                namespace_surfaces,
+                sources,
+            )?;
             let members = module_export_members(&imported);
             let imported = if alias.is_some() {
                 namespace_module_surface(&path, imported)?.0
@@ -3581,7 +3689,6 @@ impl Engine {
                 imported_module_surface(&path, imported)?
             };
             loading.pop();
-            loaded.push(path.clone());
             let member_targets = members
                 .into_iter()
                 .map(|member| {
@@ -3594,10 +3701,7 @@ impl Engine {
                 })
                 .collect::<HashMap<_, _>>();
             namespace_surfaces.insert(path.clone(), member_targets.clone());
-            imports.push(ModuleUnit {
-                specifier: path.clone(),
-                module: imported,
-            });
+            imports.extend(imported.statements);
             if let Some(alias) = alias {
                 namespaces.insert(
                     alias,
@@ -3611,47 +3715,34 @@ impl Engine {
         NamespaceRewriter::new(namespaces).rewrite_module(Module { statements })
     }
 
-    fn execute(&mut self, module: &BytecodeModule) -> Result<Value, Diagnostic> {
-        let env = self.root_env();
-        let mut vm = Vm::new(env, self.instruction_budget, self.heap.clone());
+    fn create_vm<'a>(&self, env: Env, sources: &'a SourceMap) -> Vm<'a> {
+        let mut vm = Vm::new(env, self.instruction_budget, self.heap.clone(), sources);
         vm.set_max_call_depth(self.max_call_stack_depth);
         vm.set_max_string_length(self.max_string_length);
         vm.set_max_array_length(self.max_array_length);
         vm.set_max_map_entries(self.max_map_entries);
         vm.set_max_heap_objects(self.max_heap_objects);
-        let value = match vm.execute(module)? {
-            Control::Value(value) => Ok(value),
-            Control::Return(value) => Ok(value),
-        }?;
-        reject_top_level_task(value)
+        vm
     }
 
-    fn execute_profiled(
-        &mut self,
+    fn execute(
+        &self,
         module: &BytecodeModule,
-    ) -> Result<(Value, ProfileReport), Diagnostic> {
-        let env = self.root_env();
-        let profile = Rc::new(RefCell::new(ProfileReport::default()));
-        let mut vm = Vm::new_profiled(
-            env,
-            self.instruction_budget,
-            self.heap.clone(),
-            profile.clone(),
-        );
-        vm.set_max_call_depth(self.max_call_stack_depth);
-        vm.set_max_string_length(self.max_string_length);
-        vm.set_max_array_length(self.max_array_length);
-        vm.set_max_map_entries(self.max_map_entries);
-        vm.set_max_heap_objects(self.max_heap_objects);
-        let start = std::time::Instant::now();
+        sources: &SourceMap,
+        profile: Option<Rc<RefCell<ProfileReport>>>,
+    ) -> Result<Value, Diagnostic> {
+        let mut vm = self.create_vm(self.root_env(), sources);
+        vm.set_profile(profile.clone());
+        let start = profile.as_ref().map(|_| std::time::Instant::now());
         let value = match vm.execute(module)? {
             Control::Value(value) | Control::Return(value) => value,
         };
-        profile
-            .borrow_mut()
-            .record_call("<module>", start.elapsed());
-        let report = profile.borrow().clone();
-        Ok((reject_top_level_task(value)?, report))
+        if let (Some(profile), Some(start)) = (profile, start) {
+            profile
+                .borrow_mut()
+                .record_call("<module>", start.elapsed());
+        }
+        reject_top_level_task(value)
     }
 
     fn root_env(&self) -> Env {
@@ -4477,6 +4568,12 @@ fn collect_test_functions(module: &Module) -> Result<Vec<TestFunction>, Diagnost
 
 pub(crate) fn compile(module: &Module) -> BytecodeModule {
     Compiler::compile_module(module)
+}
+
+fn compile_verified(module: &Module) -> Result<BytecodeModule, Diagnostic> {
+    let bytecode = compile(module);
+    verify(&bytecode)?;
+    Ok(bytecode)
 }
 
 fn format_module(module: &Module) -> String {

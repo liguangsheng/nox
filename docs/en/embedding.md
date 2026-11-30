@@ -31,6 +31,12 @@ Public ABI expectations include stable enum values, explicit handle ownership, e
 Runtime async tasks belong to the `nox` crate, not `nox_core`; the C ABI does
 not expose task handles in this stage.
 
+Rust module loaders registered with `set_module_loader` use the import specifier
+as the module's diagnostic name. Use `set_module_source_loader` and return
+`ModuleSource::new(name, text)` to provide a file name. Use
+`Diagnostic::with_fallback_source` to add entry-file locations without
+overwriting imported source locations.
+
 ## C Host Callbacks
 
 The C ABI exposes two registration entry points:
