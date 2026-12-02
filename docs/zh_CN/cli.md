@@ -174,16 +174,9 @@ LSP publishDiagnostics 也会在每条诊断的 `data.trace_id` 中携带确定�
 nox dap
 ```
 
-`dap` 通过 stdio 提供 Debug Adapter Protocol 最小子集，使用 `Content-Length` frame。
-当前支持 `initialize`、`setBreakpoints`（含 condition metadata 与最小条件求值）、
-`setExceptionBreakpoints`、`launch`、`configurationDone`、`threads`、`stackTrace`、
-`scopes`、`variables`、`continue`、`next` 和 `disconnect`。VS Code 扩展会通过同一个
-`nox` binary 启动该 adapter。
-条件断点当前支持 launch 求值后的 `result == value` / `result != value` 判断；条件不匹配时不会伪造
-breakpoint stop。开启 `raised` exception filter 后，launch 阶段 runtime error 会发布
-`reason:"exception"` 的 stopped event。
-`variables` request 支持可选 `depth` / `maxDepth` 参数：`0` 表示不返回可展开子引用，
-更大值会暴露受深度限制的 `debugState` 子变量，并可查看 condition / exception 调试状态。
+`dap` 是 VS Code 的仅运行适配器。使用「以非调试模式运行」，或设置 launch 的 `noDebug: true`。
+适配器在独立进程运行脚本，结束后以 DAP `output` 事件转发 stdout 和 stderr。脚本 stdin 为空。
+它不提供真实暂停、断点、步进、栈或局部变量；断点返回未验证，单步返回不支持。
 
 ## `check`
 
@@ -613,7 +606,7 @@ diagnostics、definition、rename、formatting 或 semantic tokens 重映射到�
 `modules.source_dirs` 并复用 open-document overlay；虚拟 stdlib module 会保守返回
 `null`，external dependency module 也会保守返回 `null`。当前不解析局部变量作用域。
 `textDocument/prepareRename` 和 `textDocument/rename` 只支持当前文件顶层 symbol；如果同名
-局部声明或参数会让编辑不安全，prepare/rename 会返回 `null`。当前不做跨文件 rename。
+局部声明、参数或插值可能使编辑不完整时，prepare/rename 返回 `null`。当前不做跨文件 rename。
 `workspace/symbol` 返回项目内顶层 `fn`、`record`、`enum`、`trait` 和 `type` 声明；发现
 manifest 时按 `modules.source_dirs` 扫描 `.nox` 文件，并合并已打开文档 overlay。
 workspace symbol 和项目顶层 completion 复用 LSP 进程内 symbol graph cache；`didOpen` 与

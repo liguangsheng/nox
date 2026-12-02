@@ -77,7 +77,7 @@ npm run --prefix tools/vscode-nox package
 
 `package` 会生成 `.vsix`，并包含运行时依赖；安装后打开 `.nox` 文件应获得高亮、hover、
 signature help、code action、diagnostics/completion/formatting/semantic tokens，以及
-`Debug Nox script` 启动配置。
+`Run Nox script without debugging` 启动配置；当前不支持断点或步进。
 
 改 Rust/C embedding 表面、C ABI 或 header 时，运行 embedding regression：
 

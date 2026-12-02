@@ -37,7 +37,9 @@ npm run --prefix tools/vscode-nox smoke
 npm run --prefix tools/vscode-nox package
 ```
 
-The `.vsix` package includes runtime dependencies. After installation, `.nox` files should have highlighting, LSP hover/signature help/code actions/diagnostics/completion/formatting/semantic tokens, and the `Debug Nox script` launch configuration.
+The `.vsix` package includes runtime dependencies. It provides highlighting and
+LSP support for `.nox` files, and a `Run Nox script without debugging` launch
+configuration. Breakpoints and stepping are not supported.
 
 ## Fuzzing
 

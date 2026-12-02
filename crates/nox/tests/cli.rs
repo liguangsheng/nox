@@ -435,120 +435,26 @@ fn profile_and_coverage_report_function_rows() {
 }
 
 #[test]
-fn dap_emits_initialized_event() {
-    let path = fixture("examples/hello.nox");
-    let input = [
-        dap_frame(r#"{"seq":1,"type":"request","command":"initialize","arguments":{}}"#),
-        dap_frame(&format!(
-            r#"{{"seq":2,"type":"request","command":"setBreakpoints","arguments":{{"source":{{"path":"{}"}},"breakpoints":[{{"line":1,"condition":"result == 84"}}]}}}}"#,
-            path.display()
-        )),
-        dap_frame(r#"{"seq":3,"type":"request","command":"setExceptionBreakpoints","arguments":{"filters":["raised"]}}"#),
-        dap_frame(&format!(
-            r#"{{"seq":4,"type":"request","command":"launch","arguments":{{"program":"{}"}}}}"#,
-            path.display()
-        )),
-        dap_frame(r#"{"seq":5,"type":"request","command":"configurationDone","arguments":{}}"#),
-        dap_frame(r#"{"seq":6,"type":"request","command":"threads","arguments":{}}"#),
-        dap_frame(r#"{"seq":7,"type":"request","command":"stackTrace","arguments":{"threadId":1}}"#),
-        dap_frame(r#"{"seq":8,"type":"request","command":"scopes","arguments":{"frameId":1}}"#),
-        dap_frame(r#"{"seq":9,"type":"request","command":"variables","arguments":{"variablesReference":1,"maxDepth":0}}"#),
-        dap_frame(r#"{"seq":10,"type":"request","command":"variables","arguments":{"variablesReference":1,"maxDepth":2}}"#),
-        dap_frame(r#"{"seq":11,"type":"request","command":"variables","arguments":{"variablesReference":2,"maxDepth":2}}"#),
-        dap_frame(r#"{"seq":12,"type":"request","command":"next","arguments":{"threadId":1}}"#),
-        dap_frame(r#"{"seq":13,"type":"request","command":"disconnect","arguments":{}}"#),
-    ]
-    .join("");
-
-    let mut child = nox_command()
-        .arg("dap")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Content-Length:"), "{stdout}");
-    assert!(stdout.contains(r#""command":"initialize""#), "{stdout}");
-    assert!(
-        stdout.contains(r#""supportsConditionalBreakpoints":true"#),
-        "{stdout}"
-    );
-    assert!(stdout.contains(r#""event":"initialized""#), "{stdout}");
-    assert!(stdout.contains(r#""command":"setBreakpoints""#), "{stdout}");
-    assert!(stdout.contains(r#""condition":"result == 84""#), "{stdout}");
-    assert!(
-        stdout.contains(r#""command":"setExceptionBreakpoints""#),
-        "{stdout}"
-    );
-    assert!(stdout.contains(r#""event":"stopped""#), "{stdout}");
-    assert!(stdout.contains(r#""reason":"breakpoint""#), "{stdout}");
-    assert!(stdout.contains(r#""command":"stackTrace""#), "{stdout}");
-    assert!(stdout.contains(r#""name":"result""#), "{stdout}");
-    assert!(stdout.contains(r#""name":"exceptionFilters""#), "{stdout}");
-    assert!(
-        stdout.contains(r#""name":"maxDepth","value":"0""#),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(
-            r#""name":"debugState","value":"depth limit reached","variablesReference":0"#
-        ),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(r#""name":"maxDepth","value":"2""#),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(r#""name":"debugState","value":"expanded","variablesReference":2"#),
-        "{stdout}"
-    );
-    assert!(stdout.contains(r#""name":"resultPreview""#), "{stdout}");
-    assert!(
-        stdout.contains(r#""name":"conditionChecks","value":"1""#),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(r#""name":"conditionMatches","value":"1""#),
-        "{stdout}"
-    );
-    assert!(stdout.contains(r#""command":"next""#), "{stdout}");
-    assert!(stdout.contains(r#""event":"terminated""#), "{stdout}");
-}
-
-#[test]
-fn dap_exception_breakpoint_pauses_on_launch_error() {
-    let dir = std::env::temp_dir().join(format!(
-        "nox-cli-dap-exception-{}-{}",
-        std::process::id(),
-        line!()
-    ));
+fn dap_launches_without_debugging_and_only_writes_framed_messages() {
+    let dir = std::env::temp_dir().join(format!("nox-launch-adapter-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("boom.nox");
-    fs::write(&path, "let value: int = 1 / 0;\nvalue;\n").unwrap();
+    let path = dir.join("launch.nox");
+    fs::write(&path, "print(\"launched\"); 1 / 0;").unwrap();
     let input = [
-        dap_frame(r#"{"seq":1,"type":"request","command":"initialize","arguments":{}}"#),
-        dap_frame(r#"{"seq":2,"type":"request","command":"setExceptionBreakpoints","arguments":{"filters":["raised"]}}"#),
+        dap_frame(r#"{"seq":1,"command":"initialize"}"#),
+        dap_frame(
+            r#"{"seq":2,"command":"setBreakpoints","arguments":{"breakpoints":[{"line":1}]}}"#,
+        ),
+        dap_frame(r#"{"seq":3,"command":"launch","arguments":{"program":"never.nox"}}"#),
+        dap_frame(r#"{"seq":4,"command":"next"}"#),
         dap_frame(&format!(
-            r#"{{"seq":3,"type":"request","command":"launch","arguments":{{"program":"{}"}}}}"#,
-            path.display()
+            r#"{{"seq":5,"command":"launch","arguments":{{"noDebug":true,"program":"{}"}}}}"#,
+            json_escape(&path.to_string_lossy())
         )),
-        dap_frame(r#"{"seq":4,"type":"request","command":"configurationDone","arguments":{}}"#),
-        dap_frame(r#"{"seq":5,"type":"request","command":"variables","arguments":{"variablesReference":2,"maxDepth":2}}"#),
-        dap_frame(r#"{"seq":6,"type":"request","command":"disconnect","arguments":{}}"#),
+        dap_frame(r#"{"seq":6,"command":"configurationDone"}"#),
+        dap_frame(r#"{"seq":7,"command":"disconnect"}"#),
     ]
-    .join("");
-
+    .concat();
     let mut child = nox_command()
         .arg("dap")
         .stdin(Stdio::piped())
@@ -557,72 +463,36 @@ fn dap_exception_breakpoint_pauses_on_launch_error() {
         .unwrap();
     child
         .stdin
-        .as_mut()
+        .take()
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    drop(child.stdin.take());
     let output = child.wait_with_output().unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains(r#""event":"stopped""#), "{stdout}");
-    assert!(stdout.contains(r#""reason":"exception""#), "{stdout}");
-    assert!(
-        stdout.contains(r#""description":"raised error""#),
-        "{stdout}"
-    );
-    assert!(stdout.contains(r#""name":"exceptionMessage""#), "{stdout}");
-    assert!(stdout.contains("division by zero"), "{stdout}");
-    fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn dap_conditional_breakpoint_false_condition_terminates() {
-    let path = fixture("examples/hello.nox");
-    let input = [
-        dap_frame(r#"{"seq":1,"type":"request","command":"initialize","arguments":{}}"#),
-        dap_frame(&format!(
-            r#"{{"seq":2,"type":"request","command":"setBreakpoints","arguments":{{"source":{{"path":"{}"}},"breakpoints":[{{"line":1,"condition":"result == 0"}}]}}}}"#,
-            path.display()
-        )),
-        dap_frame(&format!(
-            r#"{{"seq":3,"type":"request","command":"launch","arguments":{{"program":"{}"}}}}"#,
-            path.display()
-        )),
-        dap_frame(r#"{"seq":4,"type":"request","command":"configurationDone","arguments":{}}"#),
-        dap_frame(r#"{"seq":5,"type":"request","command":"variables","arguments":{"variablesReference":2,"maxDepth":2}}"#),
-        dap_frame(r#"{"seq":6,"type":"request","command":"disconnect","arguments":{}}"#),
-    ]
-    .join("");
-
-    let mut child = nox_command()
-        .arg("dap")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(!stdout.contains(r#""event":"stopped""#), "{stdout}");
-    assert!(stdout.contains(r#""event":"terminated""#), "{stdout}");
-    assert!(
-        stdout.contains(r#""name":"conditionChecks","value":"1""#),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(r#""name":"conditionMatches","value":"0""#),
-        "{stdout}"
-    );
+    assert!(output.status.success(), "{output:?}");
+    let mut rest = std::str::from_utf8(&output.stdout).unwrap();
+    let mut frames = Vec::new();
+    while !rest.is_empty() {
+        let (header, body) = rest.split_once("\r\n\r\n").unwrap();
+        let bytes: usize = header
+            .strip_prefix("Content-Length: ")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (frame, remaining) = body.split_at(bytes);
+        assert!(frame.starts_with('{') && frame.ends_with('}'));
+        frames.push(frame);
+        rest = remaining;
+    }
+    let has = |needle: &str| frames.iter().any(|frame| frame.contains(needle));
+    assert!(has(r#""event":"initialized""#));
+    assert!(has(r#""verified":false"#));
+    assert!(has(r#""request_seq":3,"command":"launch","success":false"#));
+    assert!(has(r#""request_seq":4,"command":"next","success":false"#));
+    assert!(has(r#""category":"stdout","output":"launched\n""#));
+    assert!(has("division by zero"));
+    assert!(has(r#""event":"terminated""#));
+    assert!(!has(r#""event":"stopped""#));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -6703,6 +6573,34 @@ fn lsp_rename_renames_current_file_top_level_symbol() {
         2,
         "{stdout}"
     );
+}
+
+#[test]
+fn lsp_rename_declines_when_interpolation_may_reference_the_symbol() {
+    let text = "let answer: int = 42;\n\"value=${answer}\";";
+    let input = [
+        lsp_frame(&format!(r#"{{"method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///rename.nox","text":"{}"}}}}}}"#, json_escape(text))),
+        lsp_frame(r#"{"id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///rename.nox"},"position":{"line":0,"character":5}}}"#),
+        lsp_frame(r#"{"id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///rename.nox"},"position":{"line":0,"character":5},"newName":"total"}}"#),
+        lsp_frame(r#"{"method":"exit"}"#),
+    ].concat();
+    let mut child = nox_command()
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let memo = child.wait_with_output().unwrap();
+    assert!(memo.status.success());
+    let stdout = std::str::from_utf8(&memo.stdout).unwrap();
+    assert!(stdout.contains(r#""id":3,"result":null"#), "{stdout}");
+    assert!(stdout.contains(r#""id":4,"result":null"#), "{stdout}");
 }
 
 #[test]

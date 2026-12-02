@@ -9683,7 +9683,7 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse(mut self) -> Result<JsonValue, String> {
-        let value = self.parse_value()?;
+        let value = self.parse_value(0)?;
         self.skip_ws();
         if self.pos != self.input.len() {
             return Err("unexpected trailing JSON input".to_string());
@@ -9691,15 +9691,18 @@ impl<'a> JsonParser<'a> {
         Ok(value)
     }
 
-    fn parse_value(&mut self) -> Result<JsonValue, String> {
+    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
+        if depth > 128 {
+            return Err("JSON nesting limit exceeded".to_string());
+        }
         self.skip_ws();
         match self.peek() {
             Some(b'n') => self.parse_literal("null", JsonValue::Null),
             Some(b't') => self.parse_literal("true", JsonValue::Bool(true)),
             Some(b'f') => self.parse_literal("false", JsonValue::Bool(false)),
             Some(b'"') => self.parse_string().map(JsonValue::String),
-            Some(b'[') => self.parse_array(),
-            Some(b'{') => self.parse_object(),
+            Some(b'[') => self.parse_array(depth + 1),
+            Some(b'{') => self.parse_object(depth + 1),
             Some(b'-' | b'0'..=b'9') => self.parse_number().map(JsonValue::Number),
             Some(_) => Err("expected JSON value".to_string()),
             None => Err("expected JSON value".to_string()),
@@ -9715,7 +9718,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_array(&mut self) -> Result<JsonValue, String> {
+    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, String> {
         self.expect_byte(b'[')?;
         let mut values = Vec::new();
         self.skip_ws();
@@ -9723,7 +9726,7 @@ impl<'a> JsonParser<'a> {
             return Ok(JsonValue::Array(values));
         }
         loop {
-            values.push(self.parse_value()?);
+            values.push(self.parse_value(depth)?);
             self.skip_ws();
             if self.consume_byte(b']') {
                 break;
@@ -9733,7 +9736,7 @@ impl<'a> JsonParser<'a> {
         Ok(JsonValue::Array(values))
     }
 
-    fn parse_object(&mut self) -> Result<JsonValue, String> {
+    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
         self.expect_byte(b'{')?;
         let mut entries = BTreeMap::new();
         self.skip_ws();
@@ -9745,7 +9748,7 @@ impl<'a> JsonParser<'a> {
             let key = self.parse_string()?;
             self.skip_ws();
             self.expect_byte(b':')?;
-            let value = self.parse_value()?;
+            let value = self.parse_value(depth)?;
             entries.insert(key, value);
             self.skip_ws();
             if self.consume_byte(b'}') {

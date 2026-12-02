@@ -499,6 +499,10 @@ impl LspServer {
         character: usize,
     ) -> Option<(&str, TopLevelSymbol)> {
         let source = self.documents.get(uri)?;
+        // The lexical edit scanner cannot resolve bindings inside interpolation.
+        if source.contains("${") {
+            return None;
+        }
         let offset = byte_offset(source, line, character)?;
         let (identifier_start, _, identifier) = identifier_bounds_at(source, offset)?;
         if namespace_member_alias_at(source, identifier_start).is_some() {
@@ -2538,7 +2542,7 @@ fn stable_lsp_trace_id(kind: &str, code: &str, message: &str, span: Span, source
     format!("lsp-{hash:016x}")
 }
 
-fn read_message(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+pub(crate) fn read_message(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut content_length = None;
     loop {
         let mut line = String::new();
@@ -2561,7 +2565,7 @@ fn read_message(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&body).into_owned()))
 }
 
-fn write_message(output: &mut impl Write, body: &str) -> io::Result<()> {
+pub(crate) fn write_message(output: &mut impl Write, body: &str) -> io::Result<()> {
     write!(output, "Content-Length: {}\r\n\r\n{body}", body.len())?;
     output.flush()
 }
@@ -2636,7 +2640,7 @@ fn decode_json_string(value: &str) -> Option<String> {
     None
 }
 
-fn json_escape(value: &str) -> String {
+pub(crate) fn json_escape(value: &str) -> String {
     let mut escaped = String::new();
     for character in value.chars() {
         match character {

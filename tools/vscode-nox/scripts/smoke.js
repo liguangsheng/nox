@@ -21,11 +21,12 @@ if (!manifest.contributes.languages.some((language) => language.id === 'nox')) {
 if (!manifest.contributes.grammars.some((grammar) => grammar.scopeName === 'source.nox')) {
   throw new Error('missing nox grammar contribution');
 }
-if (!manifest.contributes.breakpoints.some((entry) => entry.language === 'nox')) {
-  throw new Error('missing nox breakpoint contribution');
+const launcher = manifest.contributes.debuggers.find((entry) => entry.type === 'nox');
+if (!launcher || launcher.initialConfigurations.some((config) => config.noDebug !== true)) {
+  throw new Error('Nox launch must default to noDebug');
 }
-if (!manifest.contributes.debuggers.some((debuggerContribution) => debuggerContribution.type === 'nox')) {
-  throw new Error('missing nox debugger contribution');
+if (manifest.contributes.breakpoints?.some((entry) => entry.language === 'nox')) {
+  throw new Error('launch-only adapter must not advertise breakpoints');
 }
 if (manifest.scripts.package.includes('--no-dependencies')) {
   throw new Error('package script must include runtime dependencies in the .vsix');

@@ -44,11 +44,6 @@
         "path": "./syntaxes/nox.tmLanguage.json"
       }
     ],
-    "breakpoints": [
-      {
-        "language": "nox"
-      }
-    ],
     "debuggers": [
       {
         "type": "nox",
@@ -70,8 +65,9 @@
           {
             "type": "nox",
             "request": "launch",
-            "name": "Debug Nox script",
-            "program": "${file}"
+            "name": "Run Nox script without debugging",
+            "program": "${file}",
+            "noDebug": true
           }
         ]
       }
