@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn formatter_keeps_literal_placeholders_and_carriage_returns() {
+    let mut engine = Engine::new();
+    for source in [
+        r#"let value: int = 42; r"${value}";"#,
+        r#"let value: int = 42; "\${value}";"#,
+        "\"\"\"first\r\nsecond\"\"\";",
+    ] {
+        let original = engine.eval(source).unwrap();
+        let formatted = engine.format_source(source).unwrap();
+        assert_eq!(engine.eval(&formatted).unwrap(), original);
+        assert_eq!(engine.format_source(&formatted).unwrap(), formatted);
+    }
+}
+
+#[test]
 fn formatter_preserves_comments_and_layout() {
     let engine = Engine::new();
     let cases = [

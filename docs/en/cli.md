@@ -75,7 +75,9 @@ In `nox check --json`, `diagnostics[].file` is the checked entry file.
 `source.name` identifies where the diagnostic occurred, and `span` contains byte offsets
 in that source. Each runtime stack frame likewise uses its own call site's source.
 
-CLI and LSP formatting preserve `//` and `///` line comments. If comments cannot
+CLI and LSP formatting preserve `//` and `///` line comments. `fmt --write`
+replaces each changed file only after the new contents have been written to a
+temporary file. It follows symlinks but does not update other hard links. If comments cannot
 be placed reliably in formatted code, the formatter returns the original text.
 
 `nox test --json` emits `nox.test.v1`. Each test record includes `file`, `name`,

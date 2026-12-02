@@ -2314,7 +2314,7 @@ impl fmt::Display for JsonValue {
             Self::Null => write!(f, "null"),
             Self::Bool(value) => write!(f, "{value}"),
             Self::Number(value) => write!(f, "{value}"),
-            Self::String(value) => write!(f, "\"{}\"", escape_string(value)),
+            Self::String(value) => write!(f, "\"{}\"", escape_string(value, false)),
             Self::Array(values) => {
                 write!(f, "[")?;
                 for (index, value) in values.iter().enumerate() {
@@ -2331,7 +2331,7 @@ impl fmt::Display for JsonValue {
                     if index > 0 {
                         write!(f, ",")?;
                     }
-                    write!(f, "\"{}\":{value}", escape_string(key))?;
+                    write!(f, "\"{}\":{value}", escape_string(key, false))?;
                 }
                 write!(f, "}}")
             }
@@ -4598,9 +4598,9 @@ impl Formatter {
         match statement {
             Stmt::Import { path, alias, .. } => {
                 if let Some(alias) = alias {
-                    self.line(&format!("import \"{}\" as {alias};", escape_string(path)));
+                    self.line(&format!("import {} as {alias};", quote_source_string(path)));
                 } else {
-                    self.line(&format!("import \"{}\";", escape_string(path)));
+                    self.line(&format!("import {};", quote_source_string(path)));
                 }
             }
             Stmt::Let {
@@ -4976,7 +4976,7 @@ fn format_match_case(value: &MatchCaseValue) -> String {
     match value {
         MatchCaseValue::Int(value) => value.to_string(),
         MatchCaseValue::Float(value) => format_float_literal(*value),
-        MatchCaseValue::Str(value) => format!("\"{}\"", escape_string(value)),
+        MatchCaseValue::Str(value) => quote_source_string(value),
         MatchCaseValue::IntRange { start, end } => format!("{start}..{end}"),
         MatchCaseValue::Bind(name) => name.clone(),
         MatchCaseValue::Some(pattern) => format!("some({})", format_match_case(pattern)),
@@ -5163,7 +5163,7 @@ fn format_interpolated_string(parts: &[StringInterpolationPart]) -> String {
             output.push_str(&format_expr(expression));
             output.push('}');
         } else {
-            output.push_str(&escape_interpolated_text(&part.text));
+            output.push_str(&escape_string(&part.text, true));
         }
     }
     output.push('"');
@@ -5176,7 +5176,7 @@ fn format_literal(value: &Value) -> String {
         Value::Bool(value) => value.to_string(),
         Value::Int(value) => value.to_string(),
         Value::Float(value) => format_float_literal(*value),
-        Value::String(value) => format!("\"{}\"", escape_string(value)),
+        Value::String(value) => quote_source_string(value),
         Value::Json(value) => value.to_string(),
         Value::Array(_)
         | Value::Tuple(_)
@@ -5190,21 +5190,6 @@ fn format_literal(value: &Value) -> String {
     }
 }
 
-fn escape_interpolated_text(value: &str) -> String {
-    let mut escaped = String::new();
-    for character in value.chars() {
-        match character {
-            '\n' => escaped.push_str("\\n"),
-            '\t' => escaped.push_str("\\t"),
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '$' => escaped.push_str("\\$"),
-            _ => escaped.push(character),
-        }
-    }
-    escaped
-}
-
 fn format_float_literal(value: f64) -> String {
     let text = value.to_string();
     if text.contains('.') || text.contains('e') || text.contains('E') {
@@ -5214,14 +5199,24 @@ fn format_float_literal(value: f64) -> String {
     }
 }
 
-fn escape_string(value: &str) -> String {
+fn quote_source_string(value: &str) -> String {
+    if value.contains('\r') {
+        format!("\"\"\"{value}\"\"\"")
+    } else {
+        format!("\"{}\"", escape_string(value, true))
+    }
+}
+
+fn escape_string(value: &str, source: bool) -> String {
     let mut escaped = String::new();
     for character in value.chars() {
         match character {
             '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
             '\t' => escaped.push_str("\\t"),
             '"' => escaped.push_str("\\\""),
             '\\' => escaped.push_str("\\\\"),
+            '$' if source => escaped.push_str("\\$"),
             character => escaped.push(character),
         }
     }

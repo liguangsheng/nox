@@ -3703,6 +3703,46 @@ fn fmt_prints_stable_formatted_source() {
 }
 
 #[test]
+fn fmt_write_round_trips_template_text() {
+    let dir = std::env::temp_dir().join(format!("nox-fmt-template-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("strings.nox");
+    fs::copy(fixture("examples/strings.nox"), &path).unwrap();
+    let before = nox_command().arg("run").arg(&path).output().unwrap();
+    assert!(before.status.success(), "{before:?}");
+
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::metadata(&path).unwrap().permissions().mode()
+    };
+    let write = nox_command()
+        .args(["fmt", "--write"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(write.status.success(), "{write:?}");
+    let check = nox_command().arg("check").arg(&path).output().unwrap();
+    assert!(check.status.success(), "{check:?}");
+    let after = nox_command().arg("run").arg(&path).output().unwrap();
+    assert!(after.status.success(), "{after:?}");
+    assert_eq!(before.stdout, after.stdout);
+    let second = nox_command()
+        .args(["fmt", "--check"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(second.status.success(), "{second:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode(), mode);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn fmt_round_trips_generic_functions_and_bounds() {
     let dir = std::env::temp_dir().join(format!("nox-cli-fmt-generics-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

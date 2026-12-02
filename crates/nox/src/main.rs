@@ -17,6 +17,8 @@ use nox::{
 };
 use nox_core::{Diagnostic, Span, Value};
 
+mod atomic_write;
+
 struct CheckFileReport {
     path: String,
     ok: bool,
@@ -2766,7 +2768,11 @@ fn run_fmt(raw_args: Vec<String>) -> i32 {
                 if formatted == original {
                     continue;
                 }
-                if let Err(err) = fs::write(path, &formatted) {
+                if let Err(err) = atomic_write::replace(
+                    Path::new(path),
+                    original.as_bytes(),
+                    formatted.as_bytes(),
+                ) {
                     eprintln!("{path}: failed to write: {err}");
                     failed = true;
                 }
