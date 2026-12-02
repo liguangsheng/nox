@@ -193,13 +193,16 @@ record, and function objects tracked by the engine heap. VM allocations and host
 callback return values are both registered. When the limit is exceeded, the
 engine returns `runtime.heap-object-cap`. The limit is disabled by default.
 
-`set_max_array_length` limits array construction and growth, including copies
-returned by the standard library. Arrays received from a host callback are
-checked before they become visible to the script, including arrays inside
-compound return values. A limit applies to the array and its aliases; receiving
-it in an engine with a higher or absent limit does not remove a stricter one.
-Use `Array::try_push` to handle overflow in Rust; `Array::push` panics at the
-limit. Host allocations themselves are not limited by the engine.
+`set_max_array_length` limits construction and growth, including standard-library
+copies. When an engine first receives an array from a host, it checks the length
+before admitting the array, including arrays nested in compound returns.
+Lowering the cap tightens growth for arrays the engine already tracks, including
+REPL bindings. Existing elements remain readable and can be replaced or removed;
+growth cannot take the length past the bound cap. Aliases share the same cap,
+even across engines. A higher limit or `None` does not remove a stricter cap
+already bound to the array. Use `Array::try_push` to handle a rejected append in
+Rust; `Array::push` panics at or above the cap. The cap does not restrict
+allocations made by the host itself.
 
 Path-aware Runtime analysis uses a loader scoped to that request. Without the
 filesystem capability it can still use built-in and host-supplied overlay

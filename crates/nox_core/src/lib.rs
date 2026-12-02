@@ -2544,6 +2544,14 @@ impl Array {
         }
     }
 
+    pub(crate) fn tighten_max_length(&self, max: usize) {
+        self.max_length.set(Some(
+            self.max_length
+                .get()
+                .map_or(max, |current| current.min(max)),
+        ));
+    }
+
     pub fn element_type(&self) -> &Type {
         &self.element_type
     }
@@ -3361,7 +3369,12 @@ impl Engine {
         self.max_string_length = max;
     }
 
+    /// Set the cap for new arrays and tighten existing arrays tracked by this engine.
+    /// This never truncates an array or relaxes its existing growth limit.
     pub fn set_max_array_length(&mut self, max: Option<usize>) {
+        if let Some(cap) = max {
+            self.heap.borrow().tighten_array_limits(cap);
+        }
         self.max_array_length = max;
     }
 

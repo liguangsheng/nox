@@ -27,7 +27,7 @@ Important code families include:
 - `test.assertion-failed` when an `assert_*` / `fail` helper in `std/test.nox` rejects a test case.
 - `runtime.call-stack-overflow` when script call-stack depth exceeds `Engine::set_max_call_stack_depth`. When the limit is not configured, the runtime falls back to the OS stack and no diagnostic is raised.
 - `runtime.string-length-cap` when a string concatenation (`+`) produces a result longer than `Engine::set_max_string_length`. No diagnostic is raised when the cap is not configured.
-- `runtime.array-length-cap` when an array literal construction or `array.append` growth exceeds `Engine::set_max_array_length`. No diagnostic is raised when the cap is not configured.
+- `runtime.array-length-cap` when a new array (including a copy or an array first received from a host) exceeds the engine's length cap, or growth would exceed the array's bound cap. Lowering the cap does not truncate existing arrays or prevent reading or shrinking them. A higher cap or no configured cap does not remove a stricter cap already bound to the array.
 - `runtime.map-size-cap` when a map literal construction, `map.set`, or map index assignment grows past `Engine::set_max_map_entries`. Updating an existing key does not increase the entry count. No diagnostic is raised when the cap is not configured.
 - `runtime.heap-object-cap` when VM allocations or host callback return values make the engine heap exceed `Engine::set_max_heap_objects`. No diagnostic is raised when the cap is not configured.
 - `runtime.task-pending-cap` when `task_sleep_ms` or awaitable `task_sleep` / `task.sleep` would exceed `RuntimePermissions::async_task_max_pending`. The default limit is 1024 pending sleep tasks per `Runtime`.

@@ -7,6 +7,60 @@ use std::{
 };
 
 #[test]
+fn shared_host_array_keeps_its_strictest_limit_across_engines() {
+    let shared = Value::array(Type::Int, vec![Value::Int(1), Value::Int(2)]);
+    let register = |engine: &mut Engine| {
+        let value = shared.clone();
+        engine
+            .register_host_function(
+                HostFunctionBuilder::new("shared_values", Type::Array(Box::new(Type::Int))),
+                move |_| Ok(value.clone()),
+            )
+            .unwrap();
+    };
+    let mut first = Engine::new();
+    let mut second = Engine::new();
+    register(&mut first);
+    register(&mut second);
+    first.set_max_array_length(Some(4));
+    assert_eq!(first.eval("shared_values();").unwrap(), shared);
+    let held = second.eval("shared_values();").unwrap();
+    assert_eq!(held, shared);
+    let Value::Array(array) = held else {
+        panic!("expected a shared array")
+    };
+
+    first.set_max_array_length(Some(2));
+    assert_eq!(array.try_push(Value::Int(3)), Err(2));
+    assert_eq!(second.eval("shared_values();").unwrap(), shared);
+    second.set_max_array_length(Some(5));
+    assert_eq!(second.eval("shared_values();").unwrap(), shared);
+    first.set_max_array_length(None);
+    assert_eq!(first.eval("shared_values();").unwrap(), shared);
+    assert_eq!(array.pop(), Some(Value::Int(2)));
+    array.push(Value::Int(3));
+    assert_eq!(array.try_push(Value::Int(4)), Err(2));
+    assert_eq!(array.snapshot(), [Value::Int(1), Value::Int(3)]);
+
+    let mut third = Engine::new();
+    register(&mut third);
+    third.set_max_array_length(Some(1));
+    for _ in 0..2 {
+        assert_eq!(
+            third.eval("shared_values();").unwrap_err().code,
+            "runtime.array-length-cap"
+        );
+    }
+    assert_eq!(array.try_push(Value::Int(4)), Err(2));
+
+    second.set_max_array_length(Some(1));
+    assert_eq!(second.eval("len(shared_values());").unwrap(), Value::Int(2));
+    assert_eq!(first.eval("shared_values();").unwrap(), shared);
+    assert_eq!(array.pop(), Some(Value::Int(3)));
+    assert_eq!(array.try_push(Value::Int(4)), Err(1));
+}
+
+#[test]
 fn repl_keeps_reachable_captures_across_sweeps() {
     let mut engine = Engine::new();
     engine.set_max_heap_objects(Some(8));

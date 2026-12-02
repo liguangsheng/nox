@@ -643,4 +643,4 @@ assert_eq!(engine.heap_object_count(), 0);
 仍分别由 `set_max_string_length`、`set_max_array_length` 和 `set_max_map_entries`
 控制。
 
-`set_max_array_length` 约束数组构造和增长，包括标准库返回的副本。宿主函数返回的数组（也包括复合返回值里的数组）在交给脚本前检查并绑定上限。数组与其别名共享上限；更宽的设置不会解除已有的更严格限制。Rust 宿主可用 `Array::try_push` 处理超限，`Array::push` 超限时 panic。该设置不限制宿主函数在 Rust 中自行分配内存。
+`set_max_array_length` 约束数组构造和增长，包括标准库返回的副本。引擎首次接纳宿主数组时检查其长度，复合返回值里的数组也一样。下调上限会收紧该引擎已跟踪数组的增长限额，包括旧 REPL 绑定。旧元素不会被截断，仍可读取、替换或移除，但不能追加到超过已绑定的上限。跨引擎共享的数组与其别名共用上限；提高上限或设置 `None` 都不会解除已绑定的更严上限。Rust 宿主用 `Array::try_push` 处理超限；`Array::push` 在达到或超过上限时 panic。该设置不限制宿主在 Rust 中自行分配内存。

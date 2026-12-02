@@ -41,6 +41,12 @@ impl GcHeap {
         array
     }
 
+    pub(crate) fn tighten_array_limits(&self, max: usize) {
+        for array in self.arrays.iter().filter_map(Weak::upgrade) {
+            array.tighten_max_length(max);
+        }
+    }
+
     pub(crate) fn alloc_tuple(&mut self, tuple: Tuple) -> Rc<Tuple> {
         let tuple = Rc::new(tuple);
         self.tuples.push(Rc::downgrade(&tuple));
@@ -83,11 +89,14 @@ impl GcHeap {
         array_limit: Option<usize>,
     ) -> Result<(), (usize, usize)> {
         self.collect();
-        let mut restrict = Vec::new();
-        self.track_value_inner(value, array_limit, &mut restrict)?;
-        // Reject an oversized graph before tightening any of its shared arrays.
-        for array in restrict {
-            array.max_length.set(array_limit);
+        let mut new_arrays = Vec::new();
+        self.track_value_inner(value, array_limit, &mut new_arrays)?;
+        // Admit new arrays only after the entire returned value passes validation.
+        for array in new_arrays {
+            if let Some(max) = array_limit {
+                array.tighten_max_length(max);
+            }
+            track_rc(&mut self.arrays, &array);
         }
         Ok(())
     }
@@ -96,68 +105,72 @@ impl GcHeap {
         &mut self,
         value: &Value,
         array_limit: Option<usize>,
-        restrict: &mut Vec<Rc<Array>>,
+        new_arrays: &mut Vec<Rc<Array>>,
     ) -> Result<(), (usize, usize)> {
         match value {
             Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => {}
             Value::String(value) => track_rc(&mut self.strings, value),
             Value::Json(value) => track_rc(&mut self.jsons, value),
             Value::Array(array) => {
-                track_rc(&mut self.arrays, array);
-                if let Some(max) = array_limit {
-                    let len = array.len();
-                    if len > max {
-                        return Err((len, max));
+                // A tracked array may still be above a cap that was lowered later.
+                if !self
+                    .arrays
+                    .iter()
+                    .any(|known| known.as_ptr() == Rc::as_ptr(array))
+                {
+                    if let Some(max) = array_limit {
+                        let len = array.len();
+                        if len > max {
+                            return Err((len, max));
+                        }
                     }
-                    if array.max_length.get().is_none_or(|existing| existing > max) {
-                        restrict.push(array.clone());
-                    }
+                    new_arrays.push(array.clone());
                 }
                 array.with_elements(|elements| {
-                    elements
-                        .iter()
-                        .try_for_each(|value| self.track_value_inner(value, array_limit, restrict))
+                    elements.iter().try_for_each(|value| {
+                        self.track_value_inner(value, array_limit, new_arrays)
+                    })
                 })?;
             }
             Value::Tuple(tuple) => {
                 track_rc(&mut self.tuples, tuple);
                 for element in tuple.elements() {
-                    self.track_value_inner(element, array_limit, restrict)?;
+                    self.track_value_inner(element, array_limit, new_arrays)?;
                 }
             }
             Value::Map(map) => {
                 track_rc(&mut self.maps, map);
                 map.with_entries(|entries| {
-                    entries
-                        .values()
-                        .try_for_each(|value| self.track_value_inner(value, array_limit, restrict))
+                    entries.values().try_for_each(|value| {
+                        self.track_value_inner(value, array_limit, new_arrays)
+                    })
                 })?;
             }
             Value::Option(option) => {
                 track_rc(&mut self.options, option);
                 if let Some(payload) = option.payload() {
-                    self.track_value_inner(payload, array_limit, restrict)?;
+                    self.track_value_inner(payload, array_limit, new_arrays)?;
                 }
             }
             Value::Result(result) => {
                 track_rc(&mut self.results, result);
-                self.track_value_inner(result.payload(), array_limit, restrict)?;
+                self.track_value_inner(result.payload(), array_limit, new_arrays)?;
             }
             Value::Task(task) => {
                 if let Some(payload) = task.ready_payload() {
-                    self.track_value_inner(payload, array_limit, restrict)?;
+                    self.track_value_inner(payload, array_limit, new_arrays)?;
                 }
             }
             Value::Enum(value) => {
                 track_rc(&mut self.enums, value);
                 if let Some(payload) = value.payload() {
-                    self.track_value_inner(payload, array_limit, restrict)?;
+                    self.track_value_inner(payload, array_limit, new_arrays)?;
                 }
             }
             Value::Record(record) => {
                 track_rc(&mut self.records, record);
                 for value in record.fields().values() {
-                    self.track_value_inner(value, array_limit, restrict)?;
+                    self.track_value_inner(value, array_limit, new_arrays)?;
                 }
             }
             Value::Function(function) => track_rc(&mut self.functions, function),

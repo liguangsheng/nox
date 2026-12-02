@@ -883,6 +883,54 @@ fn array_copies_respect_length_cap_when_grown() {
 }
 
 #[test]
+fn repl_lower_array_limit_blocks_growth_but_allows_reads_and_shrinking() {
+    use nox_core::Repl;
+
+    let mut runtime = Runtime::new();
+    runtime.engine_mut().set_max_array_length(Some(4));
+    let mut repl = Repl::new(runtime.engine());
+    repl.eval(
+        runtime.engine(),
+        r#"
+        let values: [int] = [10, 20, 30];
+        let alias: [int] = values;
+        let rows: [[int]] = [values];
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        repl.eval(runtime.engine(), "len(alias);").unwrap(),
+        Value::Int(3)
+    );
+
+    runtime.engine_mut().set_max_array_length(Some(2));
+    let eval = |repl: &mut Repl, code: &str| repl.eval(runtime.engine(), code);
+    assert_eq!(
+        eval(&mut repl, "len(values) + alias[2];").unwrap(),
+        Value::Int(33)
+    );
+    eval(&mut repl, "alias[2] = 31;").unwrap();
+    assert_eq!(eval(&mut repl, "values[2];").unwrap(), Value::Int(31));
+    let err = eval(&mut repl, "__nox_std_array_append(alias, 40);").unwrap_err();
+    assert_eq!(err.code, "runtime.array-length-cap");
+    assert_eq!(eval(&mut repl, "len(values);").unwrap(), Value::Int(3));
+
+    let popped = eval(&mut repl, "__nox_std_array_pop(rows);").unwrap();
+    let Value::Option(popped) = popped else {
+        panic!("expected the popped row")
+    };
+    assert_eq!(popped.payload(), Some(&eval(&mut repl, "alias;").unwrap()));
+    eval(&mut repl, "__nox_std_array_pop(values);").unwrap();
+    eval(&mut repl, "__nox_std_array_pop(values);").unwrap();
+    assert_eq!(
+        eval(&mut repl, "__nox_std_array_append(alias, 40); len(values);").unwrap(),
+        Value::Int(2)
+    );
+    let err = eval(&mut repl, "__nox_std_array_append(values, 50);").unwrap_err();
+    assert_eq!(err.code, "runtime.array-length-cap");
+}
+
+#[test]
 fn map_index_assignment_syntax_inserts_and_updates_entries() {
     let mut runtime = Runtime::new();
     runtime.set_import_base(std::env::temp_dir(), Vec::new());

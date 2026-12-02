@@ -52,7 +52,7 @@ LSP diagnostics 还会在 `data.trace_id` 中携带确定性的单条诊断标�
 | `test.assertion-failed` | 稳定 | `std/test.nox` 中的 `assert_*` / `fail` helper 在断言失败时产生的诊断。 | `cli::test_assertion_helpers_pass_and_fail_with_stable_code` |
 | `runtime.call-stack-overflow` | 稳定 | 脚本调用栈深度超过 `Engine::set_max_call_stack_depth` 配置的上限。未配置时无 native stack 上限兜底，不触发该诊断。 | `language_tests::rejects_deep_recursion_when_max_call_depth_is_set` |
 | `runtime.string-length-cap` | 稳定 | 字符串拼接 (`+`) 后长度超过 `Engine::set_max_string_length` 配置的上限。未配置时不触发该诊断。 | `language_tests::max_string_length_rejects_concatenation_beyond_cap` |
-| `runtime.array-length-cap` | 稳定 | 数组字面量构造或 `array.append` 增长超过 `Engine::set_max_array_length` 配置的上限。未配置时不触发该诊断。 | `language_tests::max_array_length_rejects_construction_beyond_cap` |
+| `runtime.array-length-cap` | 稳定 | 新建、复制或首次接纳的宿主数组超过引擎上限，或增长会超出数组已有上限。下调不截断旧数组，也不禁止读取或缩小。提高或取消配置不会解除数组已绑定的更严上限。 | `language_tests::max_array_length_rejects_construction_beyond_cap`、`tests::repl_lower_array_limit_blocks_growth_but_allows_reads_and_shrinking` |
 | `runtime.map-size-cap` | 稳定 | map 字面量构造、`map.set` 或 map 索引赋值增长超过 `Engine::set_max_map_entries` 配置的上限；更新既有 key 不增加 entry 数。未配置时不触发该诊断。 | `language_tests::max_map_entries_rejects_construction_beyond_cap` |
 | `runtime.heap-object-cap` | 稳定 | VM 分配或 host callback 返回值让 engine heap object 总数超过 `Engine::set_max_heap_objects` 配置的上限。未配置时不触发该诊断。 | `language_tests::max_heap_objects_rejects_vm_allocations_beyond_cap` |
 | `runtime.task-pending-cap` | 稳定 | `task_sleep_ms` 或可 await 的 `task_sleep` / `task.sleep` 将让当前 `Runtime` 的 pending sleep task 数超过 `RuntimePermissions::async_task_max_pending` 配置上限。默认上限为 1024。 | `tests::async_task_sleep_respects_pending_task_cap` |
