@@ -30,7 +30,7 @@ emit_report() {
     else
         tag_commit="<missing>"
     fi
-    if git diff --quiet -- . ':!target'; then
+    if python3 -I -B scripts/release-ci-evidence.py --clean-tree 2>/dev/null; then
         worktree_state="clean"
     else
         worktree_state="dirty"

@@ -54,13 +54,6 @@ missing() {
     status missing "$*"
 }
 
-is_ci_evidence() {
-    case "$1" in
-        http://*|https://*|*[0-9]*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
 asset_ok() {
     base=$1
     [ -f "$DIST/$base.tar.gz" ] || return 1
@@ -69,19 +62,6 @@ asset_ok() {
 }
 
 if [ "${1:-}" = "--self-test" ]; then
-    is_ci_evidence "https://github.com/example/actions/runs/1" || {
-        printf 'release cutover status: self-test rejected CI URL\n' >&2
-        exit 1
-    }
-    is_ci_evidence "12345" || {
-        printf 'release cutover status: self-test rejected CI run id\n' >&2
-        exit 1
-    }
-    ! is_ci_evidence "pending" || {
-        printf 'release cutover status: self-test accepted placeholder CI evidence\n' >&2
-        exit 1
-    }
-
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/nox-release-cutover-status.XXXXXX")
     trap 'rm -rf "$tmp" "$STATUS_FILE"' EXIT HUP INT TERM
     DIST=$tmp
@@ -114,7 +94,7 @@ else
     missing "workspace version is $current_version, expected $VERSION"
 fi
 
-if git diff --quiet -- . ':!target'; then
+if python3 -I -B scripts/release-ci-evidence.py --clean-tree 2>/dev/null; then
     ok "worktree source diff is clean"
 else
     missing "worktree has source diffs; release-prep commit is still needed"
@@ -132,8 +112,8 @@ else
     missing "missing release tag $TAG"
 fi
 
-if [ -n "$CI_EVIDENCE" ] && is_ci_evidence "$CI_EVIDENCE"; then
-    ok "remote CI evidence provided: $CI_EVIDENCE"
+if [ -n "$CI_EVIDENCE" ]; then
+    ok "CI run selected but not verified offline; strict cutover checks it"
 else
     missing "missing remote CI evidence; set NOX_RELEASE_CI_EVIDENCE to a run URL or id"
 fi

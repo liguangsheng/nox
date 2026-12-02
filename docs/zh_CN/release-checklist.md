@@ -54,10 +54,9 @@ NOX_RELEASE_CI_EVIDENCE=<CI run URL or id> scripts/release-audit.sh
 
 `scripts/release-audit.sh` 不构建外部资产、不 push、不打 tag；它只审计当前 checkout 是否已经具备
 production release 的身份和证据。该脚本会检查 Cargo/CLI/CHANGELOG 版本、工作树是否处在 release
-commit、`vX.Y.Z` tag 是否指向 HEAD、git remote 是否存在、是否提供远端 CI evidence、正式文档是否链接
-内部 handoff 文件，以及 rollback/release 说明是否存在。无 remote、无 tag、无 CI evidence 或还有源码
-diff 时，脚本必须失败；这表示只能继续作为 checkpoint 或 release-candidate dry run，不能称 production
-release。
+commit、`vX.Y.Z` tag 是否指向 HEAD，以及正式文档和回滚说明。严格检查用已认证的 `gh` 读取 GitHub
+Actions，要求 CI 记录来自 `origin` 对应仓库的 `.github/workflows/ci.yml`、提交等于 HEAD、结论为成功。
+暂存改动、缺少证据或无法访问 GitHub 均阻断发布。`release-cutover-status.sh` 只做离线预检，不核验远端记录。
 
 本地 `scripts/release-gate.sh` 会用 `NOX_RELEASE_AUDIT_EXPECT_BLOCKED=1` 跑一次 blocker smoke，确认
 checkpoint 状态下的缺失证据会被脚本识别出来。正式 production release 终验必须使用上面的命令，不得设置

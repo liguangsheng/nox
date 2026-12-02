@@ -6,6 +6,12 @@
 
 ## [未发布]
 
+- 兼容性：VS Code 改用 `Run Nox script without debugging`；旧配置可设置 `noDebug: true`。`std/process.nox` 的 `run` / `run_with` 仅在 Unix 启用，其他平台返回 `process_run.unsupported-platform`。
+- 修复：`fmt --write` 原子替换文件，格式化保留模板字面文本；导入命名空间不再发生内部符号碰撞。
+- 修复：`run` 按需读 stdin，REPL 不重放历史；闭包在求值或会话内保留捕获，VM 构造路径统一检查字符串与数组长度。
+- 运行时：分析用 loader 不再影响后续执行；Unix 子进程的 stdin、stdout、stderr 与等待共用截止时间。
+- 工具：LSP 避免对含插值的文档做不完整改名；profile、coverage 支持导入，覆盖率包含文件名。
+- 发布：固定 Git `rev` 必须匹配锁定提交；严格发布审计从 GitHub 核验同一提交的成功 CI，暂存改动也阻断发布。
 - 工具：CLI 和 LSP 格式化保留 `//` 与 `///` 注释；无法可靠定位时保留原文。
 - 修复：格式化保留泛型函数的类型参数、内建约束和 trait 约束。
 - 示例：`health-check` 的默认入口不再读取环境变量，可直接用默认 CLI 权限运行。

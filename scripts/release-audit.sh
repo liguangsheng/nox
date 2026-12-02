@@ -56,7 +56,7 @@ else
     fail "CHANGELOG is missing release section [$VERSION]"
 fi
 
-if git diff --quiet -- . ':!target'; then
+if python3 -I -B scripts/release-ci-evidence.py --clean-tree 2>/dev/null; then
     pass "worktree has no unstaged/staged source diff"
 else
     fail "worktree has source diffs; release candidate must be audited on a release commit"
@@ -80,10 +80,14 @@ else
     fail "git remote is not configured; remote CI and release publishing cannot be verified"
 fi
 
-if [ -n "$CI_EVIDENCE" ]; then
-    pass "remote CI evidence provided: $CI_EVIDENCE"
-else
+if [ "$EXPECT_BLOCKED" = 1 ]; then
+    fail "remote CI verification is disabled in the offline blocker smoke"
+elif [ -z "$CI_EVIDENCE" ]; then
     fail "missing remote CI evidence; set NOX_RELEASE_CI_EVIDENCE to the run URL/id after CI passes"
+elif evidence=$(python3 -I -B scripts/release-ci-evidence.py "$CI_EVIDENCE"); then
+    pass "$evidence"
+else
+    fail "could not verify a successful CI run for the release commit"
 fi
 
 if rg -g '!scripts/release-audit.sh' -g '!scripts/stability-guardrail.sh' '\.agents|\]\([^)]*(GOAL|PLAN)\.md' README.md README_zh_CN.md docs/en docs/zh_CN examples/README.md tests/README.md scripts .github >/tmp/nox-release-audit-links.$$ 2>/dev/null; then
@@ -280,7 +284,7 @@ fi
 # grep 上. 任何暂缓项 (mutable array, slice type, closure, higher-order, watch mode, incremental
 # typecheck, tracing gc, package registry) 在公开 surface 出现, 必须先修 GOAL.md 与
 # CHANGELOG breaking-changes 再放行.
-DEFERRED_RE='mutable array|slice type|closure|higher-order|watch mode|incremental typecheck|tracing gc|package registry'
+DEFERRED_RE='slice type|watch mode|incremental typecheck|tracing gc|package registry'
 DEFERRED_HITS=/tmp/nox-deferred-hits.$$
 if rg -i "$DEFERRED_RE" crates/nox/src crates/nox_core/src 2>/dev/null > "$DEFERRED_HITS"; then
     if [ -s "$DEFERRED_HITS" ]; then

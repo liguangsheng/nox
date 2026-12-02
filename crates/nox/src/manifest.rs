@@ -526,6 +526,13 @@ fn parse_locked_dependency(
             err.message
         ))
     })?;
+    if let DependencyPin::Rev(expected) = &pin {
+        if !resolved.eq_ignore_ascii_case(expected) {
+            return Err(lockfile_error(format!(
+                "lockfile dependency '{name}' resolved commit does not match its rev pin"
+            )));
+        }
+    }
     let content_hash = required_lock_string(section, name, "content_hash")?;
     validate_content_hash(name, &content_hash)?;
     let cache_key = required_lock_string(section, name, "cache_key")?;
@@ -1499,6 +1506,14 @@ tool = "nox 0.0.4"
             }]
         );
         assert_eq!(Lockfile::parse(&lockfile.to_source()).unwrap(), lockfile);
+        let drifted = source.replace(
+            "resolved = \"0123456789abcdef0123456789abcdef01234567\"",
+            "resolved = \"1123456789abcdef0123456789abcdef01234567\"",
+        );
+        assert!(Lockfile::parse(&drifted)
+            .unwrap_err()
+            .message
+            .contains("does not match its rev pin"));
     }
 
     #[test]

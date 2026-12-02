@@ -198,6 +198,7 @@ run_gate "release asset manifest self-test" scripts/release-asset-manifest.sh --
 run_gate "release asset smoke self-test" scripts/release-asset-smoke.sh --self-test
 run_gate "release toolchain status self-test" scripts/release-toolchain-status.sh --self-test
 run_gate "release cutover check self-test" scripts/release-cutover-check.sh --self-test
+run_gate "release CI evidence self-test" python3 -I -B scripts/release-ci-evidence.py --self-test
 run_gate "release cutover status self-test" scripts/release-cutover-status.sh --self-test
 run_gate "release upload plan self-test" scripts/release-upload-plan.sh --self-test
 run_gate "release notes extraction self-test" scripts/release-notes.sh --self-test

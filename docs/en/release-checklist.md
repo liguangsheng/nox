@@ -24,6 +24,12 @@ Nox releases must keep version identity and evidence aligned:
 The support and security process is defined in
 [`support-policy.md`](support-policy.md).
 
+Strict `release-audit.sh` and `release-cutover-check.sh` require an authenticated
+`gh` with Actions read access. Set `NOX_RELEASE_CI_EVIDENCE` to a run ID or a run
+URL for `origin`. The run must report success for `.github/workflows/ci.yml` on
+the release commit; tracked changes in the index or working tree also block the
+check. `release-cutover-status.sh` is an offline precheck, not proof of CI success.
+
 ## Current Checkpoint State
 
 The latest production release is `v0.0.7`. The next release candidate starts at

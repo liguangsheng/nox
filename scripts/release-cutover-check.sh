@@ -13,13 +13,6 @@ ok() {
     printf 'release cutover check: ok: %s\n' "$*"
 }
 
-is_ci_evidence() {
-    case "$1" in
-        http://*|https://*|*[0-9]*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
 is_release_version() {
     printf '%s\n' "$1" | grep -Eq '^0\.0\.(0|[1-9][0-9]*)$'
 }
@@ -35,10 +28,6 @@ require_asset() {
 }
 
 if [ "${1:-}" = "--self-test" ]; then
-    is_ci_evidence "https://github.com/example/actions/runs/1" || fail "self-test rejected CI URL"
-    is_ci_evidence "12345" || fail "self-test rejected CI run id"
-    ! is_ci_evidence "pending" || fail "self-test accepted placeholder CI evidence"
-
     DIST=$(mktemp -d "${TMPDIR:-/tmp}/nox-release-cutover-check.XXXXXX")
     trap 'rm -rf "$DIST"' EXIT HUP INT TERM
     TAG=v0.0.5
@@ -63,7 +52,7 @@ DIST=${NOX_RELEASE_ASSET_DIR:-"/tmp/nox-release-assets-$TAG"}
 
 is_release_version "$VERSION" || fail "expected release cutover version 0.0.x, got $VERSION"
 
-if git diff --quiet -- . ':!target'; then
+if python3 -I -B scripts/release-ci-evidence.py --clean-tree 2>/dev/null; then
     ok "worktree source diff is clean"
 else
     fail "worktree has source diffs; commit the release-prep changes before cutover"
@@ -79,24 +68,23 @@ else
 fi
 
 [ -n "$CI_EVIDENCE" ] || fail "missing NOX_RELEASE_CI_EVIDENCE"
-if is_ci_evidence "$CI_EVIDENCE"; then
-    ok "remote CI evidence provided: $CI_EVIDENCE"
-else
-    fail "NOX_RELEASE_CI_EVIDENCE must be a run URL or id"
-fi
 
 NOX_RELEASE_READINESS_MODE=cutover NOX_RELEASE_CUTOVER_VERSION="$VERSION" \
     scripts/release-candidate-readiness.sh >/dev/null
 ok "cutover readiness guard passes"
 
-NOX_RELEASE_VERSION="$VERSION" NOX_RELEASE_CI_EVIDENCE="$CI_EVIDENCE" \
+NOX_RELEASE_VERSION="$VERSION" NOX_RELEASE_CI_EVIDENCE="$CI_EVIDENCE" NOX_RELEASE_AUDIT_EXPECT_BLOCKED=0 \
     scripts/release-audit.sh >/dev/null
 ok "strict release audit passes"
 
 [ -d "$DIST" ] || fail "missing release asset directory $DIST"
 
-NOX_RELEASE_TAG="$TAG" scripts/release-asset-manifest.sh | while IFS= read -r asset; do
+assets=$(NOX_RELEASE_TAG="$TAG" scripts/release-asset-manifest.sh)
+[ -n "$assets" ] || fail "empty release asset list"
+while IFS= read -r asset; do
     require_asset "$asset"
-done
+done <<EOF
+$assets
+EOF
 
 printf 'release cutover check: ok\n'
