@@ -434,55 +434,120 @@ fn profile_and_coverage_report_function_rows() {
     assert!(stdout.contains("coverage\tfib\ttrue"));
 }
 
+struct DapClient {
+    child: std::process::Child,
+    frames: std::sync::mpsc::Receiver<String>,
+}
+
+impl DapClient {
+    fn start() -> Self {
+        use std::io::{BufRead, BufReader, Read};
+
+        let mut child = nox_command()
+            .arg("dap")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, frames) = std::sync::mpsc::channel();
+        std::thread::spawn(move || loop {
+            let mut header = String::new();
+            if stdout.read_line(&mut header).unwrap() == 0 {
+                break;
+            }
+            let len = header
+                .trim_end()
+                .strip_prefix("Content-Length: ")
+                .unwrap()
+                .parse()
+                .unwrap();
+            header.clear();
+            stdout.read_line(&mut header).unwrap();
+            assert_eq!(header, "\r\n");
+            let mut body = vec![0; len];
+            stdout.read_exact(&mut body).unwrap();
+            let frame = String::from_utf8(body).unwrap();
+            assert!(frame.starts_with('{') && frame.ends_with('}'));
+            if sender.send(frame).is_err() {
+                break;
+            }
+        });
+        Self { child, frames }
+    }
+
+    fn send(&mut self, body: &str) {
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(dap_frame(body).as_bytes())
+            .unwrap();
+    }
+
+    fn launch(&mut self, program: &std::path::Path) {
+        self.send(&format!(
+            r#"{{"seq":5,"command":"launch","arguments":{{"noDebug":true,"program":"{}"}}}}"#,
+            json_escape(&program.to_string_lossy())
+        ));
+        self.send(r#"{"seq":6,"command":"configurationDone"}"#);
+    }
+
+    fn read_until(&self, marker: &str) -> Vec<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut frames = Vec::new();
+        loop {
+            let frame = self
+                .frames
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|error| panic!("{marker}: {error}; {frames:?}"));
+            let done = frame.contains(marker);
+            frames.push(frame);
+            if done {
+                return frames;
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        use std::sync::mpsc::RecvTimeoutError;
+        assert_eq!(
+            self.frames.recv_timeout(std::time::Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for DapClient {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 #[test]
 fn dap_launches_without_debugging_and_only_writes_framed_messages() {
     let dir = std::env::temp_dir().join(format!("nox-launch-adapter-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("launch.nox");
     fs::write(&path, "print(\"launched\"); 1 / 0;").unwrap();
-    let input = [
-        dap_frame(r#"{"seq":1,"command":"initialize"}"#),
-        dap_frame(
-            r#"{"seq":2,"command":"setBreakpoints","arguments":{"breakpoints":[{"line":1}]}}"#,
-        ),
-        dap_frame(r#"{"seq":3,"command":"launch","arguments":{"program":"never.nox"}}"#),
-        dap_frame(r#"{"seq":4,"command":"next"}"#),
-        dap_frame(&format!(
-            r#"{{"seq":5,"command":"launch","arguments":{{"noDebug":true,"program":"{}"}}}}"#,
-            json_escape(&path.to_string_lossy())
-        )),
-        dap_frame(r#"{"seq":6,"command":"configurationDone"}"#),
-        dap_frame(r#"{"seq":7,"command":"disconnect"}"#),
-    ]
-    .concat();
-    let mut child = nox_command()
-        .arg("dap")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let mut rest = std::str::from_utf8(&output.stdout).unwrap();
-    let mut frames = Vec::new();
-    while !rest.is_empty() {
-        let (header, body) = rest.split_once("\r\n\r\n").unwrap();
-        let bytes: usize = header
-            .strip_prefix("Content-Length: ")
-            .unwrap()
-            .parse()
-            .unwrap();
-        let (frame, remaining) = body.split_at(bytes);
-        assert!(frame.starts_with('{') && frame.ends_with('}'));
-        frames.push(frame);
-        rest = remaining;
-    }
+    let mut client = DapClient::start();
+    client.send(r#"{"seq":1,"command":"initialize"}"#);
+    client.send(r#"{"seq":2,"command":"setBreakpoints","arguments":{"breakpoints":[{"line":1}]}}"#);
+    client.send(r#"{"seq":3,"command":"launch","arguments":{"program":"never.nox"}}"#);
+    client.send(r#"{"seq":4,"command":"next"}"#);
+    client.launch(&path);
+    let frames = client.read_until(r#""event":"terminated""#);
+    client.send(r#"{"seq":7,"command":"disconnect"}"#);
+    assert_eq!(
+        client
+            .read_until(r#""request_seq":7,"command":"disconnect","success":true"#)
+            .len(),
+        1
+    );
+    client.finish();
     let has = |needle: &str| frames.iter().any(|frame| frame.contains(needle));
     assert!(has(r#""event":"initialized""#));
     assert!(has(r#""verified":false"#));
@@ -492,6 +557,54 @@ fn dap_launches_without_debugging_and_only_writes_framed_messages() {
     assert!(has("division by zero"));
     assert!(has(r#""event":"terminated""#));
     assert!(!has(r#""event":"stopped""#));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dap_streams_output_and_reaps_the_running_script_on_stop() {
+    let dir = std::env::temp_dir().join(format!("nox-dap-stop-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("launch.nox");
+    for request in ["terminate", "disconnect"] {
+        let signal = dir.join(request);
+        fs::write(
+            &path,
+            format!(
+                r#"print("started"); while (!exists("{}")) {{}}"#,
+                json_escape(&signal.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        let mut client = DapClient::start();
+        // Release the script on test failure too.
+        struct Release(PathBuf);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = fs::write(&self.0, "");
+            }
+        }
+        let release = Release(signal);
+        client.launch(&path);
+        client.read_until(r#""output":"started\n""#);
+        client.send(&format!(r#"{{"seq":7,"command":"{request}"}}"#));
+        let stopped = client.read_until(r#""event":"terminated""#);
+        assert_eq!(stopped.len(), 3, "{stopped:?}");
+        assert!(stopped[0].contains(&format!(
+            r#""request_seq":7,"command":"{request}","success":true"#
+        )));
+        assert!(stopped[1].contains(r#""event":"exited","body":{"exitCode":1}"#));
+        if request == "terminate" {
+            client.send(r#"{"seq":8,"command":"disconnect"}"#);
+            assert_eq!(
+                client
+                    .read_until(r#""request_seq":8,"command":"disconnect","success":true"#)
+                    .len(),
+                1
+            );
+        }
+        client.finish();
+        drop(release);
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3634,6 +3747,36 @@ fn fmt_write_round_trips_template_text() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode(), mode);
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn fmt_write_keeps_inline_closures_in_string_interpolation() {
+    let dir = std::env::temp_dir().join(format!("nox-fmt-inline-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("strings.nox");
+    let source = r#"let n:int=40;"${(fn(v:int)->int{return v+2;})(n)} ${n+1}";"#;
+    fs::write(&path, source).unwrap();
+    let run = || nox_command().arg("run").arg(&path).output().unwrap();
+    let fmt = |mode| {
+        nox_command()
+            .args(["fmt", mode])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let before = run();
+    assert!(before.status.success(), "{before:?}");
+    let write = fmt("--write");
+    assert!(write.status.success(), "{write:?}");
+    let formatted = fs::read_to_string(&path).unwrap();
+    assert!(formatted.contains("let n: int = 40;"), "{formatted}");
+    assert!(formatted.contains("${n + 1}"), "{formatted}");
+    let after = run();
+    assert!(after.status.success(), "{after:?}");
+    assert_eq!(before.stdout, after.stdout);
+    let check = fmt("--check");
+    assert!(check.status.success(), "{check:?}");
     fs::remove_dir_all(dir).unwrap();
 }
 

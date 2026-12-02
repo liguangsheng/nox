@@ -1424,6 +1424,7 @@ impl<'a> Parser<'a> {
                 Ok(StringInterpolationPart {
                     text: part.text,
                     expression,
+                    source: part.expression.unwrap_or_default(),
                     span: part.span,
                 })
             })

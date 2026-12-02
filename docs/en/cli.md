@@ -182,9 +182,10 @@ or host effects. EOF, `:quit`, and `:exit` end the session.
 write script output to stderr rather than mixing it with report records.
 
 `nox dap` is a launch-only adapter. Use **Run Without Debugging** or set
-`noDebug: true`. The child receives empty stdin; its output is sent as DAP
-events after it exits. Breakpoints are unverified and stepping and stack
-inspection are not supported.
+`noDebug: true`. The child receives empty stdin. The adapter streams stdout
+and stderr as DAP `output` events and terminates and reaps the child on a
+`terminate` or `disconnect` request. Breakpoints are unverified; stepping and
+stack inspection are not supported.
 
 `nox lsp` starts the stdio Language Server Protocol server. It advertises
 diagnostics, hover, formatting, completion, signature help, code actions,

@@ -4189,7 +4189,7 @@ fn parse_toml_value(input: &str, line_no: usize) -> Result<JsonValue, String> {
     let value: i64 = normalized
         .parse()
         .map_err(|_| format!("line {line_no}: unsupported TOML value '{input}'"))?;
-    Ok(JsonValue::Number(value as f64))
+    Ok(JsonValue::from_i64(value))
 }
 
 fn parse_toml_string(input: &str, line_no: usize) -> Result<String, String> {
@@ -4613,6 +4613,9 @@ fn parse_yaml_scalar(input: &str, line_no: usize) -> Result<JsonValue, String> {
         return parse_yaml_inline_array(input, line_no);
     }
     if yaml_number_candidate(input) {
+        if let Ok(value) = input.parse::<i64>() {
+            return Ok(JsonValue::from_i64(value));
+        }
         let value: f64 = input
             .parse()
             .map_err(|_| format!("line {line_no}: invalid YAML number '{input}'"))?;
@@ -7413,24 +7416,10 @@ fn register_json_stdlib(engine: &mut Engine) {
             )
             .param("value", Type::Json),
             |args| match args {
-                [Value::Json(value)] => match value.as_ref() {
-                    JsonValue::Number(n) => {
-                        if n.fract() != 0.0 || !n.is_finite() {
-                            Ok(Value::err(
-                                Type::Int,
-                                Type::Str,
-                                Value::string(format!("expected integer JSON number, got {n}")),
-                            ))
-                        } else {
-                            Ok(Value::ok(Type::Int, Type::Str, Value::Int(*n as i64)))
-                        }
-                    }
-                    other => Ok(Value::err(
-                        Type::Int,
-                        Type::Str,
-                        Value::string(format!("expected JSON number, got {}", json_kind(other))),
-                    )),
-                },
+                [Value::Json(value)] => Ok(match value.as_i64() {
+                    Ok(integer) => Value::ok(Type::Int, Type::Str, Value::Int(integer)),
+                    Err(message) => Value::err(Type::Int, Type::Str, Value::string(message)),
+                }),
                 _ => unreachable!("static checker guarantees json.as_int argument type"),
             },
         )
@@ -7447,14 +7436,10 @@ fn register_json_stdlib(engine: &mut Engine) {
             )
             .param("value", Type::Json),
             |args| match args {
-                [Value::Json(value)] => match value.as_ref() {
-                    JsonValue::Number(n) => Ok(Value::ok(Type::Float, Type::Str, Value::Float(*n))),
-                    other => Ok(Value::err(
-                        Type::Float,
-                        Type::Str,
-                        Value::string(format!("expected JSON number, got {}", json_kind(other))),
-                    )),
-                },
+                [Value::Json(value)] => Ok(match value.as_f64() {
+                    Ok(float) => Value::ok(Type::Float, Type::Str, Value::Float(float)),
+                    Err(message) => Value::err(Type::Float, Type::Str, Value::string(message)),
+                }),
                 _ => unreachable!("static checker guarantees json.as_float argument type"),
             },
         )
@@ -7580,8 +7565,9 @@ fn value_to_json(value: &Value) -> Result<JsonValue, String> {
     match value {
         Value::Null => Ok(JsonValue::Null),
         Value::Bool(b) => Ok(JsonValue::Bool(*b)),
-        Value::Int(i) => Ok(JsonValue::Number(*i as f64)),
-        Value::Float(f) => Ok(JsonValue::Number(*f)),
+        Value::Int(i) => Ok(JsonValue::from_i64(*i)),
+        Value::Float(f) if f.is_finite() => Ok(JsonValue::Number(*f)),
+        Value::Float(_) => Err("JSON number is not finite".into()),
         Value::String(s) => Ok(JsonValue::String(s.as_ref().to_string())),
         Value::Json(j) => Ok(j.as_ref().clone()),
         Value::Array(arr) => {
@@ -9703,7 +9689,7 @@ impl<'a> JsonParser<'a> {
             Some(b'"') => self.parse_string().map(JsonValue::String),
             Some(b'[') => self.parse_array(depth + 1),
             Some(b'{') => self.parse_object(depth + 1),
-            Some(b'-' | b'0'..=b'9') => self.parse_number().map(JsonValue::Number),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
             Some(_) => Err("expected JSON value".to_string()),
             None => Err("expected JSON value".to_string()),
         }
@@ -9810,47 +9796,15 @@ impl<'a> JsonParser<'a> {
         char::from_u32(value).ok_or_else(|| "invalid JSON unicode scalar".to_string())
     }
 
-    fn parse_number(&mut self) -> Result<f64, String> {
+    fn parse_number(&mut self) -> Result<JsonValue, String> {
         let start = self.pos;
-        self.consume_byte(b'-');
-        match self.peek() {
-            Some(b'0') => {
-                self.pos += 1;
-            }
-            Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err("invalid JSON number".to_string()),
-        }
-        if self.consume_byte(b'.') {
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err("invalid JSON number".to_string());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
+        while matches!(
+            self.peek(),
+            Some(b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+        ) {
             self.pos += 1;
-            let _ = self.consume_byte(b'+') || self.consume_byte(b'-');
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err("invalid JSON number".to_string());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
         }
-        let number: f64 = self.input[start..self.pos]
-            .parse()
-            .map_err(|_| "invalid JSON number".to_string())?;
-        if number.is_finite() {
-            Ok(number)
-        } else {
-            Err("JSON number is not finite".to_string())
-        }
+        JsonValue::parse_number(&self.input[start..self.pos]).map_err(str::to_owned)
     }
 
     fn skip_ws(&mut self) {
@@ -10005,14 +9959,7 @@ fn map_entries(values: &Map) -> Value {
 }
 
 fn json_kind(value: &JsonValue) -> &'static str {
-    match value {
-        JsonValue::Null => "null",
-        JsonValue::Bool(_) => "bool",
-        JsonValue::Number(_) => "number",
-        JsonValue::String(_) => "string",
-        JsonValue::Array(_) => "array",
-        JsonValue::Object(_) => "object",
-    }
+    value.kind()
 }
 
 fn parse_delimited_line(input: &str, delimiter: char) -> Result<Vec<String>, String> {

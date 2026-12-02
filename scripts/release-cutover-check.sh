@@ -3,6 +3,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. scripts/release-files.sh
 
 fail() {
     printf 'release cutover check: %s\n' "$*" >&2
@@ -23,7 +24,7 @@ require_asset() {
     sum="$DIST/$base.sha256"
     [ -f "$file" ] || fail "missing asset $file"
     [ -f "$sum" ] || fail "missing sha256 sidecar $sum"
-    (cd "$DIST" && sha256sum -c "$base.sha256" >/dev/null) || fail "sha256 check failed for $base"
+    verify_release_asset "$DIST" "$base" || fail "sha256 check failed for $base"
     ok "asset verified: $base"
 }
 

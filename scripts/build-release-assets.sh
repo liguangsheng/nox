@@ -30,6 +30,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. scripts/release-files.sh
 
 if [ "${1:-}" = "--self-test" ]; then
     tag_from_env=$(NOX_RELEASE_TAG=v0.0.5 sh -eu -c 'if [ $# -gt 0 ]; then tag=$1; elif [ -n "${NOX_RELEASE_TAG:-}" ]; then tag=$NOX_RELEASE_TAG; else tag=v0.0.4; fi; printf "%s" "$tag"')
@@ -80,19 +81,36 @@ else
     TAG="v$VERSION"
 fi
 
+set -f
+release_filename "$TAG" || { printf 'invalid release tag: %s\n' "$TAG" >&2; exit 1; }
+set -- $TARGET_TRIPLES $CLI_ONLY_TARGET_TRIPLES
+[ "$#" -gt 0 ] || { printf 'no release targets selected\n' >&2; exit 1; }
+for target do
+    release_filename "$target" || { printf 'invalid release target: %s\n' "$target" >&2; exit 1; }
+done
+
 if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
     printf 'build-release-assets: tag %s does not exist; create it first\n' "$TAG" >&2
     exit 1
 fi
 
 DIST=${NOX_RELEASE_ASSET_DIR:-${NOX_DIST_DIR:-"/tmp/nox-release-assets-$TAG"}}
-rm -rf "$DIST"
-mkdir -p "$DIST"
+mkdir -p -- "$DIST"
+DIST=$(CDPATH= cd -- "$DIST" && pwd -P)
+STAGE=$(mktemp -d "$DIST/.nox-release.XXXXXX")
+WORKTREE=
+cleanup() {
+    if [ -n "$WORKTREE" ]; then
+        git worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true
+        rmdir -- "$WORKTREE" 2>/dev/null || true
+    fi
+    rm -rf -- "$STAGE"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 WORKTREE=$(mktemp -d "${TMPDIR:-/tmp}/nox-release-build.XXXXXX")
-rmdir "$WORKTREE"
-git worktree add --detach "$WORKTREE" "$TAG" >/dev/null
-trap 'git worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true' EXIT
+git worktree add --detach "$WORKTREE" "refs/tags/$TAG" >/dev/null
 
 printf 'build-release-assets: building %s at %s\n' "$TAG" "$WORKTREE"
 for TARGET_TRIPLE in $TARGET_TRIPLES; do
@@ -115,13 +133,14 @@ for TARGET_TRIPLE in $TARGET_TRIPLES; do
     fi
 
     CLI_NAME="nox-cli-$TAG-$TARGET_TRIPLE"
-    CLI_DIR="$DIST/$CLI_NAME"
+    CLI_DIR="$STAGE/$CLI_NAME"
     mkdir -p "$CLI_DIR/bin" "$CLI_DIR/examples"
     cp "$BUILD_DIR/nox" "$CLI_DIR/bin/nox"
-    (cd "$WORKTREE/examples" && tar c --exclude='./embed' .) | (cd "$CLI_DIR/examples" && tar x)
+    tar -cf "$STAGE/examples.tar" --exclude='./embed' -C "$WORKTREE/examples" .
+    tar -xf "$STAGE/examples.tar" -C "$CLI_DIR/examples"
 
     EMBED_NAME="nox-embed-$TAG-$TARGET_TRIPLE"
-    EMBED_DIR="$DIST/$EMBED_NAME"
+    EMBED_DIR="$STAGE/$EMBED_NAME"
     mkdir -p "$EMBED_DIR/lib" "$EMBED_DIR/include" "$EMBED_DIR/examples/embed"
     cp "$LIB" "$EMBED_DIR/lib/$(basename "$LIB")"
     cp "$WORKTREE/crates/nox_core/include/nox_core.h" "$EMBED_DIR/include/nox_core.h"
@@ -130,10 +149,10 @@ for TARGET_TRIPLE in $TARGET_TRIPLES; do
     cp "$WORKTREE/README_zh_CN.md" "$EMBED_DIR/README_zh_CN.md"
     cp "$WORKTREE/CHANGELOG.md" "$EMBED_DIR/CHANGELOG.md"
 
-    (cd "$DIST" && tar czf "$CLI_NAME.tar.gz" "$CLI_NAME")
-    (cd "$DIST" && tar czf "$EMBED_NAME.tar.gz" "$EMBED_NAME")
-    (cd "$DIST" && sha256sum "$CLI_NAME.tar.gz" > "$CLI_NAME.sha256")
-    (cd "$DIST" && sha256sum "$EMBED_NAME.tar.gz" > "$EMBED_NAME.sha256")
+    (cd "$STAGE" && tar czf "$CLI_NAME.tar.gz" "$CLI_NAME")
+    (cd "$STAGE" && tar czf "$EMBED_NAME.tar.gz" "$EMBED_NAME")
+    (cd "$STAGE" && sha256sum "$CLI_NAME.tar.gz" > "$CLI_NAME.sha256")
+    (cd "$STAGE" && sha256sum "$EMBED_NAME.tar.gz" > "$EMBED_NAME.sha256")
 
     rm -rf "$CLI_DIR" "$EMBED_DIR"
 done
@@ -144,19 +163,22 @@ for TARGET_TRIPLE in $CLI_ONLY_TARGET_TRIPLES; do
     BUILD_DIR="$WORKTREE/target/$TARGET_TRIPLE/release"
 
     CLI_NAME="nox-cli-$TAG-$TARGET_TRIPLE"
-    CLI_DIR="$DIST/$CLI_NAME"
+    CLI_DIR="$STAGE/$CLI_NAME"
     mkdir -p "$CLI_DIR/bin" "$CLI_DIR/examples"
     cp "$BUILD_DIR/nox" "$CLI_DIR/bin/nox"
-    (cd "$WORKTREE/examples" && tar c --exclude='./embed' .) | (cd "$CLI_DIR/examples" && tar x)
+    tar -cf "$STAGE/examples.tar" --exclude='./embed' -C "$WORKTREE/examples" .
+    tar -xf "$STAGE/examples.tar" -C "$CLI_DIR/examples"
     cp "$WORKTREE/README.md" "$CLI_DIR/README.md"
     cp "$WORKTREE/README_zh_CN.md" "$CLI_DIR/README_zh_CN.md"
     cp "$WORKTREE/CHANGELOG.md" "$CLI_DIR/CHANGELOG.md"
 
-    (cd "$DIST" && tar czf "$CLI_NAME.tar.gz" "$CLI_NAME")
-    (cd "$DIST" && sha256sum "$CLI_NAME.tar.gz" > "$CLI_NAME.sha256")
+    (cd "$STAGE" && tar czf "$CLI_NAME.tar.gz" "$CLI_NAME")
+    (cd "$STAGE" && sha256sum "$CLI_NAME.tar.gz" > "$CLI_NAME.sha256")
     rm -rf "$CLI_DIR"
 done
 
+set +f
+publish_release_assets "$STAGE" "$DIST"
 printf 'build-release-assets: ok\n'
 printf 'build-release-assets: outputs in %s\n' "$DIST"
 ls -lh "$DIST"

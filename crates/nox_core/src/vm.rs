@@ -295,28 +295,19 @@ impl<'a> Vm<'a> {
                     json_kind_name(other)
                 ))),
             },
-            Type::Int => match value {
-                JsonValue::Number(value) if value.is_finite() && value.fract() == 0.0 => {
-                    Ok(Value::Int(*value as i64))
-                }
-                JsonValue::Number(value) => Err(err(format!(
-                    "{}expected integer JSON number, got {value}",
-                    decode_path_prefix(path)
-                ))),
-                other => Err(err(format!(
-                    "{}expected number, got {}",
-                    decode_path_prefix(path),
-                    json_kind_name(other)
-                ))),
-            },
-            Type::Float => match value {
-                JsonValue::Number(value) => Ok(Value::Float(*value)),
-                other => Err(err(format!(
-                    "{}expected number, got {}",
-                    decode_path_prefix(path),
-                    json_kind_name(other)
-                ))),
-            },
+            Type::Int | Type::Float if value.kind() != "number" => Err(err(format!(
+                "{}expected number, got {}",
+                decode_path_prefix(path),
+                value.kind()
+            ))),
+            Type::Int => value
+                .as_i64()
+                .map(Value::Int)
+                .map_err(|message| err(format!("{}{message}", decode_path_prefix(path)))),
+            Type::Float => value
+                .as_f64()
+                .map(Value::Float)
+                .map_err(|message| err(format!("{}{message}", decode_path_prefix(path)))),
             Type::Str => match value {
                 JsonValue::String(value) => self.alloc_string(value, span),
                 other => Err(err(format!(
@@ -1961,14 +1952,7 @@ fn decode_index_path(base: &str, index: usize) -> String {
 }
 
 fn json_kind_name(value: &JsonValue) -> &'static str {
-    match value {
-        JsonValue::Null => "null",
-        JsonValue::Bool(_) => "bool",
-        JsonValue::Number(_) => "number",
-        JsonValue::String(_) => "string",
-        JsonValue::Array(_) => "array",
-        JsonValue::Object(_) => "object",
-    }
+    value.kind()
 }
 
 fn eval_binary(span: Span, left: Value, op: BinaryOp, right: Value) -> Result<Value, Diagnostic> {

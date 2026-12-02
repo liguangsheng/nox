@@ -152,6 +152,9 @@ Benchmark smoke 只要求 case 成功和 tab-separated 输出格式稳定；数�
        - `nox-embed-vX.Y.Z-<target-triple>.tar.gz`（`lib/libnox_core.so` + `include/nox_core.h` + embed C 示例 + 项目 README/CHANGELOG）
        - `nox-embed-vX.Y.Z-<target-triple>.sha256`
 
+       全部目标构建并打包成功后才交付制品。同名文件已存在时拒绝交付，请换用新的输出目录；
+       不改动已有文件。每个 `.sha256` 只接受一条与对应 `.tar.gz` 文件名匹配的摘要。
+
        Inspect 内容后先运行 `NOX_RELEASE_ASSET_DIR=/tmp/nox-release-assets-vX.Y.Z scripts/release-upload-plan.sh`
        生成 `gh release upload` 命令，再人工执行输出的命令上传。每个 tarball 必须有对应
        `.sha256` 与之一并上传。上传前还必须用同一个 `NOX_RELEASE_ASSET_DIR` 跑

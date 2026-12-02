@@ -3,6 +3,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. scripts/release-files.sh
 
 current_version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
 VERSION=${NOX_RELEASE_VERSION:-$current_version}
@@ -55,10 +56,7 @@ missing() {
 }
 
 asset_ok() {
-    base=$1
-    [ -f "$DIST/$base.tar.gz" ] || return 1
-    [ -f "$DIST/$base.sha256" ] || return 1
-    (cd "$DIST" && sha256sum -c "$base.sha256" >/dev/null 2>&1)
+    verify_release_asset "$DIST" "$1" 2>/dev/null
 }
 
 if [ "${1:-}" = "--self-test" ]; then

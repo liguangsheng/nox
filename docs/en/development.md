@@ -16,6 +16,10 @@ scripts/release-gate.sh
 scripts/local-dist-smoke.sh
 ```
 
+The local distribution smoke stages files in a fresh subdirectory under
+`NOX_LOCAL_DIST_DIR` (or `TMPDIR` if unset). It prints that subdirectory on
+success and removes it on failure. Existing files and past runs stay in place.
+
 The release gate covers Cargo checks, CLI smoke tests, project checks,
 compatibility golden checks, embedding regression, robustness smoke, benchmark
 smoke, Markdown link checks, and whitespace checks. The compatibility golden

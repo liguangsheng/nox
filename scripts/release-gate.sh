@@ -194,6 +194,7 @@ run_gate "release candidate readiness guard" scripts/release-candidate-readiness
 run_gate "package and lockfile guardrail" scripts/package-guardrail.sh
 run_gate "release-prep version helper self-test" scripts/prepare-release-version.sh --self-test
 run_gate "release asset builder self-test" scripts/build-release-assets.sh --self-test
+run_gate "release file safety tests" sh scripts/release-files-test.sh
 run_gate "release asset manifest self-test" scripts/release-asset-manifest.sh --self-test
 run_gate "release asset smoke self-test" scripts/release-asset-smoke.sh --self-test
 run_gate "release toolchain status self-test" scripts/release-toolchain-status.sh --self-test

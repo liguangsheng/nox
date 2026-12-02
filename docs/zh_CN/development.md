@@ -45,7 +45,7 @@ scripts/local-dist-smoke.sh
 
 该脚本构建 release CLI 和 `nox_core` 动态库，把 `nox`、`nox_core.h`、`libnox_core`
 和最小示例复制到临时目录，然后从该目录运行 `nox --version`、`examples/hello.nox` 和
-C header smoke。它只写入临时目录或 `NOX_LOCAL_DIST_DIR` 指定目录，不提交构建产物。
+C header smoke。`NOX_LOCAL_DIST_DIR` 指定暂存目录的父目录。成功时保留并打印新目录，失败时只清理本次暂存。
 
 改 parser、type checker、bytecode、VM、runtime、CLI 或示例时，补跑相关 CLI smoke：
 

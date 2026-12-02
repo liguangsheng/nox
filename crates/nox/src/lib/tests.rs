@@ -1599,6 +1599,84 @@ fn json_as_helpers_extract_scalar_values_and_reject_type_mismatches() {
 }
 
 #[test]
+fn json_integers_round_trip_through_scalar_and_record_decoding() {
+    let mut runtime = Runtime::new();
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+    for (text, expected) in [
+        ("9007199254740991", 9_007_199_254_740_991),
+        ("9007199254740992", 9_007_199_254_740_992),
+        ("9007199254740993", 9_007_199_254_740_993),
+        ("-9223372036854775808", i64::MIN),
+        ("9223372036854775807", i64::MAX),
+        ("9.007199254740993e15", 9_007_199_254_740_993),
+        ("92233720368547758070e-1", i64::MAX),
+    ] {
+        let value = runtime
+            .eval(&format!(
+                r#"
+            import "std/json.nox" as json;
+            record Row {{ id: int, }}
+            let decoded: result[json, str] = json.parse("{{\"id\":{text}}}");
+            let result: str = "decode failed";
+            if let ok(payload) = decoded {{
+                let row: result[Row, str] = json.from_json(payload);
+                if let ok(value) = row {{
+                    let encoded: str = json.stringify(json.to_json(value.id));
+                    if let ok(number) = json.parse(encoded) {{
+                        if let ok(id) = json.as_int(number) {{ result = "${{id}}"; }}
+                    }}
+                }}
+            }}
+            result;
+        "#
+            ))
+            .unwrap();
+        assert_eq!(value, Value::string(expected.to_string()), "{text}");
+    }
+}
+
+#[test]
+fn json_int_conversion_rejects_out_of_range_and_fractional_decimals() {
+    let mut runtime = Runtime::new();
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+    for text in [
+        "9223372036854775808",
+        "-9223372036854775809",
+        "1.00000000000000001",
+        "1e-400",
+    ] {
+        let value = runtime
+            .eval(&format!(
+                r#"
+            import "std/json.nox" as json;
+            let rejected: bool = false;
+            if let ok(number) = json.parse("{text}") {{
+                let decoded: result[int, str] = json.from_json(number);
+                if let err(_) = decoded {{
+                    if let err(_) = json.as_int(number) {{ rejected = true; }}
+                }}
+            }}
+            rejected;
+        "#
+            ))
+            .unwrap();
+        assert_eq!(value, Value::Bool(true), "{text}");
+    }
+}
+
+#[test]
+fn json_round_trips_control_characters_in_keys_and_values() {
+    let text = (0..32)
+        .map(|code| format!("\\u{code:04x}"))
+        .collect::<String>();
+    let source = format!(r#"{{"{text}":"{text}"}}"#);
+    let parsed = JsonParser::new(&source).parse().unwrap();
+    let encoded = parsed.to_string();
+    assert!(encoded.bytes().all(|byte| byte >= 0x20));
+    assert_eq!(JsonParser::new(&encoded).parse().unwrap(), parsed);
+}
+
+#[test]
 fn json_to_json_serializes_record_to_object() {
     let mut runtime = Runtime::new();
     runtime.set_import_base(std::env::temp_dir(), Vec::new());

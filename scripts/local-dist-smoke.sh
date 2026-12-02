@@ -2,15 +2,14 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-DIST=${NOX_LOCAL_DIST_DIR:-}
+PARENT=${NOX_LOCAL_DIST_DIR:-${TMPDIR:-/tmp}}
 CC=${CC:-cc}
 
-if [ -z "$DIST" ]; then
-    DIST=$(mktemp -d "${TMPDIR:-/tmp}/nox-local-dist.XXXXXX")
-else
-    rm -rf "$DIST"
-    mkdir -p "$DIST"
-fi
+mkdir -p -- "$PARENT"
+PARENT=$(CDPATH= cd -- "$PARENT" && pwd -P)
+DIST=$(mktemp -d "$PARENT/nox-local-dist.XXXXXX")
+trap 'rm -rf -- "$DIST"' EXIT
+trap 'exit 1' HUP INT TERM
 
 cd "$ROOT"
 
@@ -96,4 +95,5 @@ printf 'local dist smoke: c header\n'
     -L"$DIST/lib" -lnox_core -Wl,-rpath,"$DIST/lib" -o "$DIST/c_header_smoke"
 "$DIST/c_header_smoke" >/dev/null
 
+trap - EXIT HUP INT TERM
 printf 'local dist smoke: ok (%s)\n' "$DIST"

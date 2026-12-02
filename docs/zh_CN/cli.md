@@ -175,7 +175,8 @@ nox dap
 ```
 
 `dap` 是 VS Code 的仅运行适配器。使用「以非调试模式运行」，或设置 launch 的 `noDebug: true`。
-适配器在独立进程运行脚本，结束后以 DAP `output` 事件转发 stdout 和 stderr。脚本 stdin 为空。
+适配器在独立进程运行脚本，以 DAP `output` 事件实时转发 stdout 和 stderr。脚本 stdin 为空。
+收到 `terminate` 或 `disconnect` 请求时，适配器终止并回收子进程。
 它不提供真实暂停、断点、步进、栈或局部变量；断点返回未验证，单步返回不支持。
 
 ## `check`

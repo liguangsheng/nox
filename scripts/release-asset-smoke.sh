@@ -3,6 +3,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. scripts/release-files.sh
 
 current_version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
 VERSION=${NOX_RELEASE_VERSION:-$current_version}
@@ -75,7 +76,7 @@ verify_sidecar() {
     asset=$1
     [ -f "$DIST/$asset.tar.gz" ] || fail "missing asset $DIST/$asset.tar.gz"
     [ -f "$DIST/$asset.sha256" ] || fail "missing sha256 sidecar $DIST/$asset.sha256"
-    (cd "$DIST" && sha256sum -c "$asset.sha256" >/dev/null) || fail "sha256 check failed for $asset"
+    verify_release_asset "$DIST" "$asset" || fail "sha256 check failed for $asset"
 }
 
 extract_asset() {

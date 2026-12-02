@@ -6,6 +6,12 @@
 
 ## [未发布]
 
+- 兼容性：`JsonValue` 新增 `ExactNumber`，原有 `Number(f64)` 仍可构造。Rust 调用方可用 `kind`、`as_i64` 和 `as_f64` 读取两种数值。
+- 修复：JSON 整数往返保留 `int` 的全部 64 位。整数解码拒绝非整数和越界数值；`stringify` 转义键和值中的控制字符。
+- 修复：堆登记按对象身份去重；`fmt` 保留无法安全压到单行的插值表达式。
+- 工具：`nox dap` 在脚本运行时转发输出。停止或断开会终止并回收脚本进程。
+- 发布：制品先在独占暂存目录构建，同名文件不覆盖；`.sha256` 必须只包含其对应归档的摘要。`NOX_LOCAL_DIST_DIR` 现为本地冒烟暂存目录的父目录。
+
 - 兼容性：VS Code 改用 `Run Nox script without debugging`；旧配置可设置 `noDebug: true`。`std/process.nox` 的 `run` / `run_with` 仅在 Unix 启用，其他平台返回 `process_run.unsupported-platform`。
 - 修复：`fmt --write` 原子替换文件，格式化保留模板字面文本；导入命名空间不再发生内部符号碰撞。
 - 修复：`run` 按需读 stdin，REPL 不重放历史；闭包在求值或会话内保留捕获，VM 构造路径统一检查字符串与数组长度。

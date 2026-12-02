@@ -184,7 +184,7 @@ xml.escape_text("<nox>");
 | `std/json.nox` | `variant_payload(value: json) -> result[json, str]` | 无 | 从 adjacent enum object 读取 `payload`；无 payload 字符串返回 err |
 | `std/json.nox` | `decode_record3<T>(value: json, path: str, field1: str, kind1: str, field2: str, kind2: str, field3: str, kind3: str, build: fn(json, json, json) -> result[T, str]) -> result[T, str]` | 无 | 验证三个 path-aware 字段后调用显式 builder；适合把 JSON object 映射为 record |
 | `std/json.nox` | `decode_adjacent_enum3<T>(value: json, path: str, variant1: str, build1: fn(json) -> result[T, str], variant2: str, build2: fn(json) -> result[T, str], variant3: str, build3: fn(json) -> result[T, str]) -> result[T, str]` | 无 | 按 adjacent enum `_variant` / 字符串表示分派到显式 builder；无 payload 字符串向 builder 传 JSON null |
-| `std/json.nox` | `as_int(value: json) -> result[int, str]` | 无 | 解析 JSON number 为 `int`；非数字或带小数 / 非有限值返回 err |
+| `std/json.nox` | `as_int(value: json) -> result[int, str]` | 无 | 仅接受能精确转换为 64 位有符号整数的数值，非整数或超出范围时返回 err；`from_json` 解码 `int` 使用同一规则 |
 | `std/json.nox` | `as_float(value: json) -> result[float, str]` | 无 | 解析 JSON number 为 `float` |
 | `std/json.nox` | `as_str(value: json) -> result[str, str]` | 无 | 解析 JSON string |
 | `std/json.nox` | `as_bool(value: json) -> result[bool, str]` | 无 | 解析 JSON bool |

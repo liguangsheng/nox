@@ -141,9 +141,13 @@ parsed JSON value into records or enums by hand:
 `as_str(value) -> result[str, str]`, `as_bool(value) -> result[bool, str]`,
 `as_array(value) -> result[[json], str]`, and `as_object(value) -> result[map[
 str, json], str]`. Each returns `result.err` when the value's JSON kind does not
-match (e.g. `expected JSON number, got string`); `as_int` additionally requires
-the number to be a whole, finite value. `decode_record3<T>(value, path, field1,
-kind1, field2, kind2, field3, kind3, build)` validates three path-aware fields
+match (e.g. `expected JSON number, got string`). `as_int` and `from_json` into
+`int` accept only whole numbers in the signed 64-bit range. `parse` preserves
+decimal digits, and `to_json` writes an `int` without rounding. Converting to
+`float` may round.
+
+`decode_record3<T>(value, path, field1, kind1, field2, kind2, field3, kind3,
+build)` validates three path-aware fields
 and passes their JSON values to an explicit builder returning `result[T, str]`.
 `decode_adjacent_enum3<T>(value, path, variant1, build1, variant2, build2,
 variant3, build3)` reads the stable adjacent enum shape, dispatches by variant

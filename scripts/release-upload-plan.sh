@@ -3,6 +3,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. scripts/release-files.sh
 
 current_version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
 VERSION=${NOX_RELEASE_VERSION:-$current_version}
@@ -27,29 +28,28 @@ shell_quote() {
 
 emit_plan() {
     missing=0
-    files=""
+    set --
+    assets=$(NOX_RELEASE_TAG="$TAG" scripts/release-asset-manifest.sh) || return 1
     while IFS= read -r asset; do
         tarball="$DIST/$asset.tar.gz"
         sidecar="$DIST/$asset.sha256"
         if [ ! -f "$tarball" ]; then
             printf 'release upload plan: missing: %s\n' "$tarball" >&2
             missing=$((missing + 1))
-        else
-            files="$files $tarball"
         fi
         if [ ! -f "$sidecar" ]; then
             printf 'release upload plan: missing: %s\n' "$sidecar" >&2
             missing=$((missing + 1))
-        else
-            if ! (cd "$DIST" && sha256sum -c "$asset.sha256" >/dev/null 2>&1); then
+        elif [ -f "$tarball" ]; then
+            if verify_release_asset "$DIST" "$asset" 2>/dev/null; then
+                set -- "$@" "$tarball" "$sidecar"
+            else
                 printf 'release upload plan: invalid sha256 sidecar: %s\n' "$sidecar" >&2
                 missing=$((missing + 1))
-            else
-                files="$files $sidecar"
             fi
         fi
     done <<EOF_MANIFEST
-$(NOX_RELEASE_TAG="$TAG" scripts/release-asset-manifest.sh)
+$assets
 EOF_MANIFEST
 
     if [ "$missing" -ne 0 ]; then
@@ -59,7 +59,7 @@ EOF_MANIFEST
 
     printf 'gh release upload '
     shell_quote "$TAG"
-    for file in $files; do
+    for file do
         printf ' '
         shell_quote "$file"
     done

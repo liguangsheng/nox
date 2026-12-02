@@ -10,6 +10,7 @@ mod bytecode;
 mod ffi;
 mod format_comments;
 mod heap;
+mod json;
 mod lexer;
 mod parser;
 mod repl;
@@ -62,6 +63,7 @@ pub use ffi::{
     NoxCoreResultHandle, NoxCoreStatus, NoxCoreValue, NoxCoreValueKind,
 };
 use heap::GcHeap;
+pub use json::JsonNumber;
 use lexer::lex;
 use parser::{parse, parse_all};
 pub use repl::Repl;
@@ -876,6 +878,7 @@ impl NameRewriter {
                     .map(|part| StringInterpolationPart {
                         text: part.text,
                         expression: part.expression.map(|expr| self.rewrite_expr(expr)),
+                        source: part.source,
                         span: part.span,
                     })
                     .collect(),
@@ -1388,6 +1391,7 @@ impl NamespaceRewriter {
                                 .expression
                                 .map(|expr| self.rewrite_expr(expr))
                                 .transpose()?,
+                            source: part.source,
                             span: part.span,
                         })
                     })
@@ -1717,6 +1721,7 @@ struct MatchCase {
 struct StringInterpolationPart {
     text: String,
     expression: Option<Expr>,
+    source: String,
     span: Span,
 }
 
@@ -2312,14 +2317,74 @@ impl fmt::Display for Value {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum JsonValue {
     Null,
     Bool(bool),
+    /// A number supplied as a binary float by a host or by float conversion.
     Number(f64),
+    ExactNumber(JsonNumber),
     String(String),
     Array(Vec<JsonValue>),
     Object(BTreeMap<String, JsonValue>),
+}
+
+impl JsonValue {
+    /// Parse a JSON number without losing its decimal spelling.
+    pub fn parse_number(text: &str) -> Result<Self, &'static str> {
+        JsonNumber::parse(text).map(Self::ExactNumber)
+    }
+
+    pub fn from_i64(value: i64) -> Self {
+        Self::ExactNumber(JsonNumber::from_int(value))
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Bool(_) => "bool",
+            Self::Number(_) | Self::ExactNumber(_) => "number",
+            Self::String(_) => "string",
+            Self::Array(_) => "array",
+            Self::Object(_) => "object",
+        }
+    }
+
+    /// Accept only whole numbers in the signed 64-bit range.
+    pub fn as_i64(&self) -> Result<i64, String> {
+        let value = match self {
+            Self::Number(value) => json::float_as_i64(*value),
+            Self::ExactNumber(value) => value.as_i64(),
+            other => return Err(format!("expected JSON number, got {}", other.kind())),
+        };
+        value.ok_or_else(|| format!("expected integer JSON number in int range, got {self}"))
+    }
+
+    pub fn as_f64(&self) -> Result<f64, String> {
+        match self {
+            Self::Number(value) if value.is_finite() => Ok(*value),
+            Self::Number(_) => Err("JSON number is not finite".into()),
+            Self::ExactNumber(value) => Ok(value.as_f64()),
+            other => Err(format!("expected JSON number, got {}", other.kind())),
+        }
+    }
+}
+
+impl PartialEq for JsonValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Bool(left), Self::Bool(right)) => left == right,
+            (Self::Number(left), Self::Number(right)) => left == right,
+            (Self::ExactNumber(left), Self::ExactNumber(right)) => left == right,
+            (Self::ExactNumber(decimal), Self::Number(float))
+            | (Self::Number(float), Self::ExactNumber(decimal)) => decimal.equals_float(*float),
+            (Self::String(left), Self::String(right)) => left == right,
+            (Self::Array(left), Self::Array(right)) => left == right,
+            (Self::Object(left), Self::Object(right)) => left == right,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for JsonValue {
@@ -2327,8 +2392,12 @@ impl fmt::Display for JsonValue {
         match self {
             Self::Null => write!(f, "null"),
             Self::Bool(value) => write!(f, "{value}"),
-            Self::Number(value) => write!(f, "{value}"),
-            Self::String(value) => write!(f, "\"{}\"", escape_string(value, false)),
+            Self::Number(value) => match json::float_as_i64(*value) {
+                Some(integer) => write!(f, "{integer}"),
+                None => write!(f, "{value}"),
+            },
+            Self::ExactNumber(value) => write!(f, "{value}"),
+            Self::String(value) => json::write_string(f, value),
             Self::Array(values) => {
                 write!(f, "[")?;
                 for (index, value) in values.iter().enumerate() {
@@ -2345,7 +2414,8 @@ impl fmt::Display for JsonValue {
                     if index > 0 {
                         write!(f, ",")?;
                     }
-                    write!(f, "\"{}\":{value}", escape_string(key, false))?;
+                    json::write_string(f, key)?;
+                    write!(f, ":{value}")?;
                 }
                 write!(f, "}}")
             }
@@ -3642,15 +3712,17 @@ impl Engine {
             parse(tokens)?;
             return Ok(source.to_string());
         }
-        if comments.is_empty() {
-            return Ok(format_module(&parse(tokens)?));
-        }
-
         let formatted = format_module(&parser::parse_tokens(&tokens)?);
-        Ok(
+        let formatted = if comments.is_empty() {
+            formatted
+        } else {
             format_comments::restore(source, &tokens, &comments, &formatted)
-                .unwrap_or_else(|| source.to_string()),
-        )
+                .unwrap_or_else(|| source.to_string())
+        };
+        if formatted != source && lex(&formatted).and_then(parse).is_err() {
+            return Ok(source.to_string());
+        }
+        Ok(formatted)
     }
 
     pub fn hover_type(
@@ -5276,11 +5348,16 @@ fn format_interpolated_string(parts: &[StringInterpolationPart]) -> String {
     let mut output = String::from("\"");
     for part in parts {
         if let Some(expression) = &part.expression {
+            let formatted = format_expr(expression);
             output.push_str("${");
-            output.push_str(&format_expr(expression));
+            if formatted.contains(['\n', '\r']) {
+                output.push_str(&part.source);
+            } else {
+                output.push_str(&formatted);
+            }
             output.push('}');
         } else {
-            output.push_str(&escape_string(&part.text, true));
+            output.push_str(&escape_source_string(&part.text));
         }
     }
     output.push('"');
@@ -5320,11 +5397,11 @@ fn quote_source_string(value: &str) -> String {
     if value.contains('\r') {
         format!("\"\"\"{value}\"\"\"")
     } else {
-        format!("\"{}\"", escape_string(value, true))
+        format!("\"{}\"", escape_source_string(value))
     }
 }
 
-fn escape_string(value: &str, source: bool) -> String {
+fn escape_source_string(value: &str) -> String {
     let mut escaped = String::new();
     for character in value.chars() {
         match character {
@@ -5333,7 +5410,7 @@ fn escape_string(value: &str, source: bool) -> String {
             '\t' => escaped.push_str("\\t"),
             '"' => escaped.push_str("\\\""),
             '\\' => escaped.push_str("\\\\"),
-            '$' if source => escaped.push_str("\\$"),
+            '$' => escaped.push_str("\\$"),
             character => escaped.push(character),
         }
     }

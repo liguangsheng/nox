@@ -242,8 +242,11 @@ if [ -x scripts/release-cutover-check.sh ] \
     && grep -q "release prep dry-run self-test" scripts/release-gate.sh \
     && grep -q "gh release upload" scripts/release-upload-plan.sh \
     && grep -q "release-asset-manifest.sh" scripts/release-upload-plan.sh \
-    && grep -q "sha256sum -c" scripts/release-upload-plan.sh \
-    && grep -q "sha256sum -c" scripts/release-asset-smoke.sh \
+    && grep -q "verify_release_asset" scripts/release-upload-plan.sh \
+    && grep -q "verify_release_asset" scripts/release-asset-smoke.sh \
+    && grep -q "verify_release_asset" scripts/release-cutover-check.sh \
+    && grep -q "verify_release_asset" scripts/release-cutover-status.sh \
+    && grep -q "sha256sum --" scripts/release-files.sh \
     && grep -q "examples/hello.nox" scripts/release-asset-smoke.sh \
     && grep -q "CHANGELOG section" scripts/release-notes.sh \
     && grep -q "release-cutover-check.sh" scripts/release-command-plan.sh \

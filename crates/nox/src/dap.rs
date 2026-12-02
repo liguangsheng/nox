@@ -1,7 +1,7 @@
 use std::{
-    env,
     io::{self, BufReader, Write},
-    process::{Command, Stdio},
+    sync::mpsc::{self, RecvTimeoutError, SyncSender},
+    time::Duration,
 };
 
 use nox_core::JsonValue;
@@ -11,34 +11,80 @@ use crate::{
     JsonParser,
 };
 
+mod process;
+use process::{spawn_worker, Message, Run};
+
 pub fn run_stdio() -> io::Result<()> {
-    let mut input = BufReader::new(io::stdin().lock());
+    let (sender, messages) = mpsc::sync_channel(16);
+    spawn_worker(Box::new({
+        let sender = sender.clone();
+        move || {
+            let mut input = BufReader::new(io::stdin().lock());
+            loop {
+                let message = read_message(&mut input);
+                let done = !matches!(&message, Ok(Some(_)));
+                if sender.send(Message::Request(message)).is_err() || done {
+                    break;
+                }
+            }
+        }
+    }))?;
+
     let mut output = io::stdout().lock();
     let mut session = Session::default();
-    while let Some(message) = read_message(&mut input)? {
+    loop {
+        let message = if session.finish_if_drained(&mut output)? {
+            match messages.recv_timeout(Duration::from_millis(10)) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let Ok(message) = messages.recv() else { break };
+            message
+        };
+        let message = match message {
+            Message::Request(result) => match result? {
+                Some(message) => message,
+                None => break,
+            },
+            Message::Output(id, category, text) => {
+                if session.run.as_ref().is_some_and(|run| run.matches(id)) {
+                    session.output(&mut output, category, &text)?;
+                }
+                continue;
+            }
+            Message::StreamClosed(id) => {
+                if let Some(run) = session.run.as_mut().filter(|run| run.matches(id)) {
+                    run.stream_closed();
+                }
+                continue;
+            }
+        };
         let Ok(JsonValue::Object(request)) = JsonParser::new(&message).parse() else {
             continue;
         };
         let Some(JsonValue::String(command)) = request.get("command") else {
             continue;
         };
-        let seq = match request.get("seq") {
-            Some(JsonValue::Number(value)) => *value as u64,
-            _ => 0,
-        };
+        let seq = request
+            .get("seq")
+            .and_then(|value| value.as_i64().ok())
+            .filter(|&value| value >= 0)
+            .unwrap_or(0);
         let arguments = match request.get("arguments") {
             Some(JsonValue::Object(fields)) => Some(fields),
             _ => None,
         };
         let mut respond = |session: &mut Session, success: bool, fields: &str| {
-            session.send(&mut output, &format!(r#""type":"response","request_seq":{seq},"command":"{}","success":{success}{fields}"#, json_escape(command)))
+            session.respond(&mut output, seq, command, success, fields)
         };
         match command.as_str() {
             "initialize" => {
                 respond(
                     &mut session,
                     true,
-                    r#", "body":{"supportsConfigurationDoneRequest":true,"supportsConditionalBreakpoints":false,"supportsSteppingGranularity":false}"#,
+                    r#", "body":{"supportsConfigurationDoneRequest":true,"supportsTerminateRequest":true,"supportsConditionalBreakpoints":false,"supportsSteppingGranularity":false}"#,
                 )?;
                 session.send(&mut output, r#""type":"event","event":"initialized""#)?;
             }
@@ -59,6 +105,11 @@ pub fn run_stdio() -> io::Result<()> {
             "setExceptionBreakpoints" => {
                 respond(&mut session, true, r#", "body":{"breakpoints":[]}"#)?
             }
+            "launch" if session.run.is_some() => respond(
+                &mut session,
+                false,
+                r#", "message":"A Nox script is already running""#,
+            )?,
             "launch" => {
                 let program =
                     arguments.and_then(|args| match (args.get("noDebug"), args.get("program")) {
@@ -83,14 +134,26 @@ pub fn run_stdio() -> io::Result<()> {
             "configurationDone" => {
                 respond(&mut session, true, "")?;
                 if let Some(program) = session.program.take() {
-                    session.launch(&mut output, &program)?;
+                    session.launch(&mut output, &program, &sender)?;
                 }
             }
             "threads" => respond(&mut session, true, r#", "body":{"threads":[]}"#)?,
-            "disconnect" => {
-                respond(&mut session, true, "")?;
-                break;
-            }
+            "terminate" | "disconnect" => match session.stop() {
+                Ok(code) => {
+                    respond(&mut session, true, "")?;
+                    if let Some(code) = code {
+                        session.exited(&mut output, code)?;
+                    }
+                    if command == "disconnect" {
+                        break;
+                    }
+                }
+                Err(error) => respond(
+                    &mut session,
+                    false,
+                    &format!(r#", "message":"{}""#, json_escape(&error.to_string())),
+                )?,
+            },
             _ => respond(
                 &mut session,
                 false,
@@ -105,33 +168,72 @@ pub fn run_stdio() -> io::Result<()> {
 struct Session {
     seq: u64,
     program: Option<String>,
+    run: Option<Run>,
 }
 
 impl Session {
+    #[inline(never)]
+    fn respond(
+        &mut self,
+        output: &mut impl Write,
+        seq: i64,
+        command: &str,
+        success: bool,
+        fields: &str,
+    ) -> io::Result<()> {
+        self.send(output, &format!(
+            r#""type":"response","request_seq":{seq},"command":"{}","success":{success}{fields}"#,
+            json_escape(command),
+        ))
+    }
+
+    #[inline(never)]
     fn send(&mut self, output: &mut impl Write, fields: &str) -> io::Result<()> {
         self.seq += 1;
         write_message(output, &format!(r#"{{"seq":{},{fields}}}"#, self.seq))
     }
 
-    fn launch(&mut self, output: &mut impl Write, program: &str) -> io::Result<()> {
-        // The child owns its stdio; script output never goes onto the protocol stream directly.
-        let result = env::current_exe().and_then(|bin| {
-            Command::new(bin)
-                .args(["run", program])
-                .stdin(Stdio::null())
-                .output()
-        });
-        let exit_code = match result {
-            Ok(result) => {
-                self.output(output, "stdout", &String::from_utf8_lossy(&result.stdout))?;
-                self.output(output, "stderr", &String::from_utf8_lossy(&result.stderr))?;
-                result.status.code().unwrap_or(1)
+    fn launch(
+        &mut self,
+        output: &mut impl Write,
+        program: &str,
+        sender: &SyncSender<Message>,
+    ) -> io::Result<()> {
+        match Run::start(program, self.seq, sender) {
+            Ok(run) => self.run = Some(run),
+            Err(error) => {
+                self.output(
+                    output,
+                    "stderr",
+                    &format!("Failed to launch Nox: {error}\n"),
+                )?;
+                self.exited(output, 1)?;
             }
-            Err(err) => {
-                self.output(output, "stderr", &format!("Failed to launch Nox: {err}\n"))?;
-                1
-            }
+        }
+        Ok(())
+    }
+
+    // Both readers delivered their final frames; the child may still be closing.
+    fn finish_if_drained(&mut self, output: &mut impl Write) -> io::Result<bool> {
+        let Some(run) = self.run.as_mut().filter(|run| run.is_drained()) else {
+            return Ok(false);
         };
+        if let Some(code) = run.try_finish()? {
+            self.run = None;
+            self.exited(output, code)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn stop(&mut self) -> io::Result<Option<i32>> {
+        self.program = None;
+        let code = self.run.as_mut().map(Run::stop).transpose()?;
+        self.run = None;
+        Ok(code)
+    }
+
+    fn exited(&mut self, output: &mut impl Write, exit_code: i32) -> io::Result<()> {
         self.send(
             output,
             &format!(r#""type":"event","event":"exited","body":{{"exitCode":{exit_code}}}"#),

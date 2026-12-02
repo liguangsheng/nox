@@ -1,4 +1,7 @@
-use std::rc::{Rc, Weak};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::{Rc, Weak},
+};
 
 use crate::{
     Array, EnumValue, Function, JsonValue, Map, OptionValue, Record, ResultValue, Tuple, Value,
@@ -6,81 +9,84 @@ use crate::{
 
 #[derive(Debug, Default)]
 pub(crate) struct GcHeap {
-    strings: Vec<Weak<str>>,
-    jsons: Vec<Weak<JsonValue>>,
-    arrays: Vec<Weak<Array>>,
-    tuples: Vec<Weak<Tuple>>,
-    maps: Vec<Weak<Map>>,
-    options: Vec<Weak<OptionValue>>,
-    results: Vec<Weak<ResultValue>>,
-    enums: Vec<Weak<EnumValue>>,
-    records: Vec<Weak<Record>>,
-    functions: Vec<Weak<Function>>,
+    objects: HashMap<*const (), WeakObject>,
 }
 
 impl GcHeap {
     pub(crate) fn alloc_string(&mut self, value: &str) -> Rc<str> {
         let value = Rc::<str>::from(value);
-        self.strings.push(Rc::downgrade(&value));
+        self.track(WeakObject::String(Rc::downgrade(&value)));
         value
     }
 
     pub(crate) fn alloc_function(&mut self, function: Function) -> Rc<Function> {
         let function = Rc::new(function);
-        self.functions.push(Rc::downgrade(&function));
+        self.track(WeakObject::Function(Rc::downgrade(&function)));
         function
     }
 
     pub(crate) fn live_functions(&self) -> impl Iterator<Item = Rc<Function>> + '_ {
-        self.functions.iter().filter_map(Weak::upgrade)
+        self.objects.values().filter_map(|object| match object {
+            WeakObject::Function(value) => value.upgrade(),
+            _ => None,
+        })
     }
 
     pub(crate) fn alloc_array(&mut self, array: Array) -> Rc<Array> {
         let array = Rc::new(array);
-        self.arrays.push(Rc::downgrade(&array));
+        self.track(WeakObject::Array(Rc::downgrade(&array)));
         array
     }
 
     pub(crate) fn tighten_array_limits(&self, max: usize) {
-        for array in self.arrays.iter().filter_map(Weak::upgrade) {
-            array.tighten_max_length(max);
+        for object in self.objects.values() {
+            if let WeakObject::Array(array) = object {
+                if let Some(array) = array.upgrade() {
+                    array.tighten_max_length(max);
+                }
+            }
         }
     }
 
     pub(crate) fn alloc_tuple(&mut self, tuple: Tuple) -> Rc<Tuple> {
         let tuple = Rc::new(tuple);
-        self.tuples.push(Rc::downgrade(&tuple));
+        self.track(WeakObject::Tuple(Rc::downgrade(&tuple)));
         tuple
     }
 
     pub(crate) fn alloc_map(&mut self, map: Map) -> Rc<Map> {
         let map = Rc::new(map);
-        self.maps.push(Rc::downgrade(&map));
+        self.track(WeakObject::Map(Rc::downgrade(&map)));
         map
     }
 
     pub(crate) fn alloc_option(&mut self, option: OptionValue) -> Rc<OptionValue> {
         let option = Rc::new(option);
-        self.options.push(Rc::downgrade(&option));
+        self.track(WeakObject::Option(Rc::downgrade(&option)));
         option
     }
 
     pub(crate) fn alloc_result(&mut self, result: ResultValue) -> Rc<ResultValue> {
         let result = Rc::new(result);
-        self.results.push(Rc::downgrade(&result));
+        self.track(WeakObject::Result(Rc::downgrade(&result)));
         result
     }
 
     pub(crate) fn alloc_enum(&mut self, value: EnumValue) -> Rc<EnumValue> {
         let value = Rc::new(value);
-        self.enums.push(Rc::downgrade(&value));
+        self.track(WeakObject::Enum(Rc::downgrade(&value)));
         value
     }
 
     pub(crate) fn alloc_record(&mut self, record: Record) -> Rc<Record> {
         let record = Rc::new(record);
-        self.records.push(Rc::downgrade(&record));
+        self.track(WeakObject::Record(Rc::downgrade(&record)));
         record
+    }
+
+    #[inline(never)]
+    fn track(&mut self, object: WeakObject) {
+        self.objects.entry(object.address()).or_insert(object);
     }
 
     pub(crate) fn track_value(
@@ -90,168 +96,209 @@ impl GcHeap {
     ) -> Result<(), (usize, usize)> {
         self.collect();
         let mut new_arrays = Vec::new();
-        self.track_value_inner(value, array_limit, &mut new_arrays)?;
+        let mut pending = Pending::default();
+        pending.push(value);
+        while let Some(value) = pending.values.pop() {
+            match value {
+                Value::String(value) => self.track(WeakObject::String(Rc::downgrade(&value))),
+                Value::Json(value) => self.track(WeakObject::Json(Rc::downgrade(&value))),
+                Value::Array(array) => {
+                    // Already admitted arrays may exceed a cap lowered later.
+                    if !self.objects.contains_key(&address(&array)) {
+                        if let Some(max) = array_limit {
+                            let len = array.len();
+                            if len > max {
+                                return Err((len, max));
+                            }
+                        }
+                        new_arrays.push(array.clone());
+                    }
+                    array.with_elements(|elements| pending.extend(elements));
+                }
+                Value::Tuple(tuple) => {
+                    self.track(WeakObject::Tuple(Rc::downgrade(&tuple)));
+                    pending.extend(tuple.elements());
+                }
+                Value::Map(map) => {
+                    self.track(WeakObject::Map(Rc::downgrade(&map)));
+                    map.with_entries(|entries| pending.extend(entries.values()));
+                }
+                Value::Option(option) => {
+                    self.track(WeakObject::Option(Rc::downgrade(&option)));
+                    pending.extend(option.payload());
+                }
+                Value::Result(result) => {
+                    self.track(WeakObject::Result(Rc::downgrade(&result)));
+                    pending.push(result.payload());
+                }
+                Value::Task(task) => pending.extend(task.ready_payload()),
+                Value::Enum(value) => {
+                    self.track(WeakObject::Enum(Rc::downgrade(&value)));
+                    pending.extend(value.payload());
+                }
+                Value::Record(record) => {
+                    self.track(WeakObject::Record(Rc::downgrade(&record)));
+                    pending.extend(record.fields().values());
+                }
+                Value::Function(function) => {
+                    self.track(WeakObject::Function(Rc::downgrade(&function)))
+                }
+                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => unreachable!(),
+            }
+        }
         // Admit new arrays only after the entire returned value passes validation.
         for array in new_arrays {
             if let Some(max) = array_limit {
                 array.tighten_max_length(max);
             }
-            track_rc(&mut self.arrays, &array);
-        }
-        Ok(())
-    }
-
-    fn track_value_inner(
-        &mut self,
-        value: &Value,
-        array_limit: Option<usize>,
-        new_arrays: &mut Vec<Rc<Array>>,
-    ) -> Result<(), (usize, usize)> {
-        match value {
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => {}
-            Value::String(value) => track_rc(&mut self.strings, value),
-            Value::Json(value) => track_rc(&mut self.jsons, value),
-            Value::Array(array) => {
-                // A tracked array may still be above a cap that was lowered later.
-                if !self
-                    .arrays
-                    .iter()
-                    .any(|known| known.as_ptr() == Rc::as_ptr(array))
-                {
-                    if let Some(max) = array_limit {
-                        let len = array.len();
-                        if len > max {
-                            return Err((len, max));
-                        }
-                    }
-                    new_arrays.push(array.clone());
-                }
-                array.with_elements(|elements| {
-                    elements.iter().try_for_each(|value| {
-                        self.track_value_inner(value, array_limit, new_arrays)
-                    })
-                })?;
-            }
-            Value::Tuple(tuple) => {
-                track_rc(&mut self.tuples, tuple);
-                for element in tuple.elements() {
-                    self.track_value_inner(element, array_limit, new_arrays)?;
-                }
-            }
-            Value::Map(map) => {
-                track_rc(&mut self.maps, map);
-                map.with_entries(|entries| {
-                    entries.values().try_for_each(|value| {
-                        self.track_value_inner(value, array_limit, new_arrays)
-                    })
-                })?;
-            }
-            Value::Option(option) => {
-                track_rc(&mut self.options, option);
-                if let Some(payload) = option.payload() {
-                    self.track_value_inner(payload, array_limit, new_arrays)?;
-                }
-            }
-            Value::Result(result) => {
-                track_rc(&mut self.results, result);
-                self.track_value_inner(result.payload(), array_limit, new_arrays)?;
-            }
-            Value::Task(task) => {
-                if let Some(payload) = task.ready_payload() {
-                    self.track_value_inner(payload, array_limit, new_arrays)?;
-                }
-            }
-            Value::Enum(value) => {
-                track_rc(&mut self.enums, value);
-                if let Some(payload) = value.payload() {
-                    self.track_value_inner(payload, array_limit, new_arrays)?;
-                }
-            }
-            Value::Record(record) => {
-                track_rc(&mut self.records, record);
-                for value in record.fields().values() {
-                    self.track_value_inner(value, array_limit, new_arrays)?;
-                }
-            }
-            Value::Function(function) => track_rc(&mut self.functions, function),
+            self.track(WeakObject::Array(Rc::downgrade(&array)));
         }
         Ok(())
     }
 
     pub(crate) fn collect(&mut self) {
-        self.strings.retain(|value| value.strong_count() > 0);
-        self.jsons.retain(|value| value.strong_count() > 0);
-        self.arrays.retain(|array| array.strong_count() > 0);
-        self.tuples.retain(|tuple| tuple.strong_count() > 0);
-        self.maps.retain(|map| map.strong_count() > 0);
-        self.options.retain(|option| option.strong_count() > 0);
-        self.results.retain(|result| result.strong_count() > 0);
-        self.enums.retain(|value| value.strong_count() > 0);
-        self.records.retain(|record| record.strong_count() > 0);
-        self.functions
-            .retain(|function| function.strong_count() > 0);
+        self.objects.retain(|_, object| object.is_live());
     }
 
     pub(crate) fn object_count(&self) -> usize {
-        self.strings
-            .iter()
-            .filter(|value| value.strong_count() > 0)
+        self.objects
+            .values()
+            .filter(|object| object.is_live())
             .count()
-            + self
-                .jsons
-                .iter()
-                .filter(|value| value.strong_count() > 0)
-                .count()
-            + self
-                .arrays
-                .iter()
-                .filter(|array| array.strong_count() > 0)
-                .count()
-            + self
-                .tuples
-                .iter()
-                .filter(|tuple| tuple.strong_count() > 0)
-                .count()
-            + self
-                .maps
-                .iter()
-                .filter(|map| map.strong_count() > 0)
-                .count()
-            + self
-                .options
-                .iter()
-                .filter(|option| option.strong_count() > 0)
-                .count()
-            + self
-                .results
-                .iter()
-                .filter(|result| result.strong_count() > 0)
-                .count()
-            + self
-                .enums
-                .iter()
-                .filter(|value| value.strong_count() > 0)
-                .count()
-            + self
-                .records
-                .iter()
-                .filter(|record| record.strong_count() > 0)
-                .count()
-            + self
-                .functions
-                .iter()
-                .filter(|function| function.strong_count() > 0)
-                .count()
     }
 }
 
-fn track_rc<T: ?Sized>(items: &mut Vec<Weak<T>>, value: &Rc<T>) {
-    if items
-        .iter()
-        .filter_map(Weak::upgrade)
-        .any(|existing| Rc::ptr_eq(&existing, value))
-    {
-        return;
+fn address<T: ?Sized>(value: &Rc<T>) -> *const () {
+    Rc::as_ptr(value).cast()
+}
+
+#[derive(Debug)]
+enum WeakObject {
+    String(Weak<str>),
+    Json(Weak<JsonValue>),
+    Array(Weak<Array>),
+    Tuple(Weak<Tuple>),
+    Map(Weak<Map>),
+    Option(Weak<OptionValue>),
+    Result(Weak<ResultValue>),
+    Enum(Weak<EnumValue>),
+    Record(Weak<Record>),
+    Function(Weak<Function>),
+}
+
+impl WeakObject {
+    fn address(&self) -> *const () {
+        match self {
+            Self::String(value) => value.as_ptr().cast(),
+            Self::Json(value) => value.as_ptr().cast(),
+            Self::Array(value) => value.as_ptr().cast(),
+            Self::Tuple(value) => value.as_ptr().cast(),
+            Self::Map(value) => value.as_ptr().cast(),
+            Self::Option(value) => value.as_ptr().cast(),
+            Self::Result(value) => value.as_ptr().cast(),
+            Self::Enum(value) => value.as_ptr().cast(),
+            Self::Record(value) => value.as_ptr().cast(),
+            Self::Function(value) => value.as_ptr().cast(),
+        }
     }
-    items.push(Rc::downgrade(value));
+
+    fn is_live(&self) -> bool {
+        match self {
+            Self::String(value) => value.strong_count() > 0,
+            Self::Json(value) => value.strong_count() > 0,
+            Self::Array(value) => value.strong_count() > 0,
+            Self::Tuple(value) => value.strong_count() > 0,
+            Self::Map(value) => value.strong_count() > 0,
+            Self::Option(value) => value.strong_count() > 0,
+            Self::Result(value) => value.strong_count() > 0,
+            Self::Enum(value) => value.strong_count() > 0,
+            Self::Record(value) => value.strong_count() > 0,
+            Self::Function(value) => value.strong_count() > 0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    seen: HashSet<*const ()>,
+    values: Vec<Value>,
+}
+
+impl Pending {
+    fn push(&mut self, value: &Value) {
+        let id = match value {
+            Value::String(value) => address(value),
+            Value::Json(value) => address(value),
+            Value::Array(value) => address(value),
+            Value::Tuple(value) => address(value),
+            Value::Map(value) => address(value),
+            Value::Option(value) => address(value),
+            Value::Result(value) => address(value),
+            Value::Task(value) => address(value),
+            Value::Enum(value) => address(value),
+            Value::Record(value) => address(value),
+            Value::Function(value) => address(value),
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => return,
+        };
+        if self.seen.insert(id) {
+            self.values.push(value.clone());
+        }
+    }
+
+    fn extend<'a>(&mut self, values: impl IntoIterator<Item = &'a Value>) {
+        for value in values {
+            self.push(value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Type;
+
+    #[test]
+    fn tracks_cyclic_records_once() {
+        let children = Rc::new(Map::new(Type::Record("Node".into()), Default::default()));
+        let root = Value::Record(Rc::new(Record::new(
+            "Node".into(),
+            [("children".into(), Value::Map(children.clone()))].into(),
+        )));
+        children.set("parent".into(), root.clone());
+
+        let mut heap = GcHeap::default();
+        let tracked = heap.track_value(&root, None);
+        assert!(children.delete("parent"));
+        tracked.unwrap();
+        assert_eq!(heap.object_count(), 2);
+
+        drop(root);
+        drop(children);
+        heap.collect();
+        assert_eq!(heap.object_count(), 0);
+    }
+
+    #[test]
+    fn visited_objects_are_not_rescheduled_after_processing() {
+        let value = Value::array(Type::Int, vec![Value::Int(1)]);
+        let mut pending = Pending::default();
+        pending.push(&value);
+        assert_eq!(pending.values.pop(), Some(value.clone()));
+        pending.push(&value);
+        assert!(pending.values.is_empty());
+    }
+
+    #[test]
+    fn shared_children_count_as_one_heap_object_each() {
+        let item = Value::string("shared");
+        let inner = Value::array(Type::Str, vec![item.clone(), item]);
+        let root = Value::array(Type::Array(Box::new(Type::Str)), vec![inner.clone(), inner]);
+        let mut heap = GcHeap::default();
+        heap.track_value(&root, Some(2)).unwrap();
+        heap.track_value(&root, Some(2)).unwrap();
+        assert_eq!(heap.object_count(), 3);
+        drop(root);
+        heap.collect();
+        assert_eq!(heap.object_count(), 0);
+    }
 }
