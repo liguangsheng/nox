@@ -61,6 +61,88 @@ fn shared_host_array_keeps_its_strictest_limit_across_engines() {
 }
 
 #[test]
+fn repl_rejects_a_different_engine_before_running_input() {
+    let calls = Rc::new(Cell::new(0));
+    let observed = calls.clone();
+    let mut engine = Engine::new();
+    engine
+        .register_host_function(HostFunctionBuilder::new("observe", Type::Null), move |_| {
+            observed.set(observed.get() + 1);
+            Ok(Value::Null)
+        })
+        .unwrap();
+    let mut repl = Repl::new(&engine);
+    repl.eval(&engine, "let n: int = 40;").unwrap();
+
+    let original = std::mem::replace(&mut engine, Engine::new());
+    let input = "observe(); n = n + 1; let next: int = n + 1; next;";
+    let err = repl.eval(&engine, input).unwrap_err();
+    assert_eq!(err.code, "repl.engine-mismatch");
+    assert_eq!(calls.get(), 0);
+    assert_eq!(repl.eval(&original, "n;").unwrap(), Value::Int(40));
+    assert_eq!(repl.eval(&original, input).unwrap(), Value::Int(42));
+    assert_eq!(calls.get(), 1);
+
+    drop(original);
+    let err = repl.eval(&engine, "n;").unwrap_err();
+    assert_eq!(err.code, "repl.engine-mismatch");
+}
+
+#[test]
+fn repl_keeps_host_held_closures_alive_in_the_same_engine() {
+    let mut engine = Engine::new();
+    engine.set_max_heap_objects(Some(8));
+    let held = Rc::new(RefCell::new(None::<Value>));
+    let callback = Type::Function {
+        type_params: Vec::new(),
+        params: Vec::new(),
+        return_type: Box::new(Type::Int),
+    };
+    let store = held.clone();
+    engine
+        .register_host_function(
+            HostFunctionBuilder::new("remember", Type::Null).param("callback", callback.clone()),
+            move |args| {
+                *store.borrow_mut() = Some(args[0].clone());
+                Ok(Value::Null)
+            },
+        )
+        .unwrap();
+    let recall = held.clone();
+    engine
+        .register_host_function(HostFunctionBuilder::new("recall", callback), move |_| {
+            Ok(recall.borrow().as_ref().unwrap().clone())
+        })
+        .unwrap();
+
+    let mut repl = Repl::new(&engine);
+    repl.eval(
+        &engine,
+        r#"
+        fn counter(seed: int) -> fn() -> int {
+            let n: int = seed;
+            return fn() -> int { n = n + 1; return n; };
+        }
+        remember(counter(40));
+    "#,
+    )
+    .unwrap();
+    for _ in 0..20 {
+        repl.eval(
+            &engine,
+            "{ let temporary: fn() -> int = counter(0); temporary(); }",
+        )
+        .unwrap();
+    }
+    assert_eq!(repl.eval(&engine, "recall()();").unwrap(), Value::Int(41));
+    assert_eq!(repl.eval(&engine, "recall()();").unwrap(), Value::Int(42));
+    held.borrow_mut().take();
+    drop(repl);
+    engine.collect_garbage();
+    assert_eq!(engine.heap_object_count(), 0);
+}
+
+#[test]
 fn repl_keeps_reachable_captures_across_sweeps() {
     let mut engine = Engine::new();
     engine.set_max_heap_objects(Some(8));

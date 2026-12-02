@@ -1,13 +1,19 @@
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    rc::{Rc, Weak},
+};
 
 use crate::{
     bytecode::verify, match_pattern_binding_names, reject_top_level_task, stmt_span,
-    top_level_declaration_name, vm::Captures, Compiler, Control, Diagnostic, Engine, Env,
-    ModuleSource, SourceMap, Stmt, TypeChecker, Value,
+    top_level_declaration_name, vm::Captures, Compiler, Control, Diagnostic, Engine, Env, GcHeap,
+    ModuleSource, SourceMap, Span, Stmt, TypeChecker, Value,
 };
 
 /// Interactive bindings and bytecode metadata, independent of one-shot Engine evaluations.
 pub struct Repl {
+    // The private heap allocation identifies the engine even if it moves.
+    engine_heap: Weak<RefCell<GcHeap>>,
     env: Env,
     checker: TypeChecker,
     compiler: Compiler,
@@ -19,6 +25,7 @@ pub struct Repl {
 impl Repl {
     pub fn new(engine: &Engine) -> Self {
         Self {
+            engine_heap: Rc::downgrade(&engine.heap),
             env: engine.root_env(),
             checker: TypeChecker::new_with_hosts(&engine.host_functions),
             compiler: Compiler::default(),
@@ -28,9 +35,17 @@ impl Repl {
         }
     }
 
-    /// Run only the supplied input. On error, existing top-level bindings are restored;
-    /// mutations to shared values and host effects are not rolled back.
+    /// Run only the supplied input with the engine that created this REPL.
+    /// A different engine is rejected before parsing. On execution error,
+    /// top-level bindings are restored, but shared mutations and host effects are not.
     pub fn eval(&mut self, engine: &Engine, source: &str) -> Result<Value, Diagnostic> {
+        if !std::ptr::eq(self.engine_heap.as_ptr(), Rc::as_ptr(&engine.heap)) {
+            return Err(Diagnostic::new(
+                "REPL input requires the Engine that created this session",
+                Span { start: 0, end: 0 },
+            )
+            .with_code("repl.engine-mismatch"));
+        }
         self.eval_inner(engine, source)
             .map_err(|err| self.sources.locate(err))
     }

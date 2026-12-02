@@ -208,8 +208,15 @@ Path-aware Runtime analysis uses a loader scoped to that request. Without the
 filesystem capability it can still use built-in and host-supplied overlay
 modules, but it does not load from disk.
 
-Reachable closures keep captured bindings live within the current evaluation or
-REPL session. Unreachable capture environments are reclaimed during execution.
+`Repl::eval` must receive the same `Engine` instance used by `Repl::new`. Moving
+that instance is fine, but passing another one returns `repl.engine-mismatch`
+before parsing or executing the input, without changing the session.
+
+Reachable closures, including those held by the Rust host, keep their captured
+bindings live within the current evaluation or REPL session. Unreachable
+capture environments are reclaimed during execution. The collector cannot see
+Rust references inside a `Value::host_task` awaiter; it does not guarantee
+automatic reclamation through those references. The host must release them.
 Do not retain a script function for invocation across independent `Engine::eval`
 calls.
 

@@ -55,6 +55,7 @@ LSP diagnostics 还会在 `data.trace_id` 中携带确定性的单条诊断标�
 | `runtime.array-length-cap` | 稳定 | 新建、复制或首次接纳的宿主数组超过引擎上限，或增长会超出数组已有上限。下调不截断旧数组，也不禁止读取或缩小。提高或取消配置不会解除数组已绑定的更严上限。 | `language_tests::max_array_length_rejects_construction_beyond_cap`、`tests::repl_lower_array_limit_blocks_growth_but_allows_reads_and_shrinking` |
 | `runtime.map-size-cap` | 稳定 | map 字面量构造、`map.set` 或 map 索引赋值增长超过 `Engine::set_max_map_entries` 配置的上限；更新既有 key 不增加 entry 数。未配置时不触发该诊断。 | `language_tests::max_map_entries_rejects_construction_beyond_cap` |
 | `runtime.heap-object-cap` | 稳定 | VM 分配或 host callback 返回值让 engine heap object 总数超过 `Engine::set_max_heap_objects` 配置的上限。未配置时不触发该诊断。 | `language_tests::max_heap_objects_rejects_vm_allocations_beyond_cap` |
+| `repl.engine-mismatch` | 稳定 | `Repl::eval` 收到的不是创建会话的 `Engine`。不解析或执行输入，也不改动会话状态。 | `api_tests::repl_rejects_a_different_engine_before_running_input` |
 | `runtime.task-pending-cap` | 稳定 | `task_sleep_ms` 或可 await 的 `task_sleep` / `task.sleep` 将让当前 `Runtime` 的 pending sleep task 数超过 `RuntimePermissions::async_task_max_pending` 配置上限。默认上限为 1024。 | `tests::async_task_sleep_respects_pending_task_cap` |
 | `async.await-outside-async` | 实验 | `await` 出现在非 `async fn` 上下文。 | `language_tests::await_outside_async_is_rejected_with_stable_code` |
 | `async.await-non-task` | 实验 | `await` 的表达式不是 `task[T]`。 | `language_tests::await_non_task_is_rejected_with_stable_code` |

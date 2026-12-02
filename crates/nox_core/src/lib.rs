@@ -2199,6 +2199,8 @@ impl Value {
         Self::Task(Rc::new(TaskValue::ready(payload_type, payload)))
     }
 
+    /// Rust references inside the awaiter are opaque to the capture collector
+    /// and are not covered by automatic capture reclamation.
     pub fn host_task(
         payload_type: Type,
         awaiter: impl Fn(Span) -> Result<Value, Diagnostic> + 'static,

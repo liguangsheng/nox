@@ -604,7 +604,9 @@ v0.0.x 不新增脚本级 task status、通用 task payload handle 或 C ABI tas
 
 ## 取消执行和堆回收
 
-本次求值或 REPL 会话内，可达的闭包在原作用域退出后仍可使用捕获的绑定；不可达的捕获环境会在执行期间回收。Rust 宿主不应跨独立 `Engine::eval` 调用保留脚本函数供后续调用。
+`Repl::eval` 只接受传给 `Repl::new` 的同一个 `Engine` 实例。移动原实例不影响会话；换用其他实例会在解析或执行输入前返回 `repl.engine-mismatch`，不改动会话状态。
+
+本次求值或 REPL 会话内，可达的闭包（包括 Rust 宿主持有的闭包）在原作用域退出后仍可使用捕获的绑定。不可达的捕获环境会在执行期间回收。回收器看不见 `Value::host_task` 等待回调内部持有的 Rust 引用；这些引用不在自动回收保证内，由宿主释放。Rust 宿主不应跨独立 `Engine::eval` 调用保留脚本函数供后续调用。
 
 宿主可以设置 instruction budget：
 
