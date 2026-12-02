@@ -15,6 +15,9 @@ use crate::{
     ResultValue, ResultVariant, Span, Tuple, Type, UnaryOp, Value,
 };
 
+mod captures;
+pub(crate) use captures::Captures;
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Env(Rc<RefCell<EnvData>>);
 
@@ -44,14 +47,6 @@ impl Env {
 
     fn downgrade(&self) -> std::rc::Weak<RefCell<EnvData>> {
         Rc::downgrade(&self.0)
-    }
-
-    fn retain_capture(&self, scopes: &RefCell<Vec<Env>>) {
-        let mut env = self.0.borrow_mut();
-        if env.parent.is_some() && !env.retained {
-            env.retained = true;
-            scopes.borrow_mut().push(self.clone());
-        }
     }
 
     pub(crate) fn snapshot(&self) -> HashMap<String, Value> {
@@ -115,7 +110,7 @@ impl Drop for CallGuard {
 #[derive(Clone)]
 pub(crate) struct Vm<'a> {
     env: Env,
-    captures: Rc<RefCell<Vec<Env>>>,
+    captures: Rc<RefCell<Captures>>,
     sources: &'a crate::SourceMap,
     instruction_budget: Rc<RefCell<Option<usize>>>,
     heap: Rc<RefCell<GcHeap>>,
@@ -162,7 +157,7 @@ impl<'a> Vm<'a> {
         self.keep_profile_sources = keep_sources;
     }
 
-    pub(crate) fn set_captures(&mut self, captures: Rc<RefCell<Vec<Env>>>) {
+    pub(crate) fn set_captures(&mut self, captures: Rc<RefCell<Captures>>) {
         self.captures = captures;
     }
 
@@ -223,8 +218,18 @@ impl<'a> Vm<'a> {
         let mut heap = self.heap.borrow_mut();
         heap.track_value(value, self.max_array_length)
             .map_err(|(size, cap)| array_length_error(size, cap, span))?;
-        if let Some(max) = self.max_heap_objects {
-            let count = heap.object_count();
+        let mut captures = self.captures.borrow_mut();
+        let count = self.max_heap_objects.map(|_| heap.object_count());
+        let over_limit = count
+            .zip(self.max_heap_objects)
+            .is_some_and(|(count, max)| count > max);
+        let count = if (over_limit || captures.sweep_due()) && captures.sweep(&heap) {
+            heap.collect();
+            count.map(|_| heap.object_count())
+        } else {
+            count
+        };
+        if let Some((count, max)) = count.zip(self.max_heap_objects) {
             if count > max {
                 return Err(Diagnostic::new(
                     format!("heap object count {count} exceeds configured cap of {max}"),
@@ -646,7 +651,7 @@ impl<'a> Vm<'a> {
                     span,
                     ..
                 } => {
-                    env.retain_capture(&self.captures);
+                    self.captures.borrow_mut().retain(&env);
                     let function = Function {
                         name: name.clone(),
                         is_async: *is_async,

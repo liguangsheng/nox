@@ -7,6 +7,36 @@ use std::{
 };
 
 #[test]
+fn repl_keeps_reachable_captures_across_sweeps() {
+    let mut engine = Engine::new();
+    engine.set_max_heap_objects(Some(8));
+    let mut repl = Repl::new(&engine);
+    repl.eval(
+        &engine,
+        r#"
+        fn counter(seed: int) -> fn() -> int {
+            let n: int = seed;
+            return fn() -> int { n = n + 1; return n; };
+        }
+        let saved: fn() -> int = counter(20);
+    "#,
+    )
+    .unwrap();
+    for _ in 0..20 {
+        repl.eval(
+            &engine,
+            "{ let temporary: fn() -> int = counter(0); temporary(); }",
+        )
+        .unwrap();
+    }
+    assert_eq!(repl.eval(&engine, "saved();").unwrap(), Value::Int(21));
+    assert_eq!(repl.eval(&engine, "saved();").unwrap(), Value::Int(22));
+    drop(repl);
+    engine.collect_garbage();
+    assert_eq!(engine.heap_object_count(), 0);
+}
+
+#[test]
 fn repl_keeps_bindings_without_replay_and_recovers_from_failed_input() {
     let mut engine = Engine::new();
     let calls = Rc::new(std::cell::Cell::new(0));

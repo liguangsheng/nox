@@ -205,7 +205,8 @@ Path-aware Runtime analysis uses a loader scoped to that request. Without the
 filesystem capability it can still use built-in and host-supplied overlay
 modules, but it does not load from disk.
 
-Captured bindings remain live until the current evaluation or REPL session ends.
+Reachable closures keep captured bindings live within the current evaluation or
+REPL session. Unreachable capture environments are reclaimed during execution.
 Do not retain a script function for invocation across independent `Engine::eval`
 calls.
 

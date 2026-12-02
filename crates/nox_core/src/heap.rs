@@ -31,6 +31,10 @@ impl GcHeap {
         function
     }
 
+    pub(crate) fn live_functions(&self) -> impl Iterator<Item = Rc<Function>> + '_ {
+        self.functions.iter().filter_map(Weak::upgrade)
+    }
+
     pub(crate) fn alloc_array(&mut self, array: Array) -> Rc<Array> {
         let array = Rc::new(array);
         self.arrays.push(Rc::downgrade(&array));

@@ -20,6 +20,48 @@ fn escaped_closures_keep_separate_live_bindings() {
 }
 
 #[test]
+fn short_lived_callbacks_release_their_environments() {
+    let mut engine = Engine::new();
+    engine.set_max_heap_objects(Some(8));
+    let source = r#"
+        let total: int = 0;
+        for index in 0..20 {
+            let increment: fn(int) -> int = fn(value: int) -> int { return value + 1; };
+            total = increment(total);
+        }
+        total;
+    "#;
+    assert_eq!(engine.eval(source).unwrap(), Value::Int(20));
+    engine.collect_garbage();
+    assert_eq!(engine.heap_object_count(), 0);
+}
+
+#[test]
+fn capture_sweep_preserves_closures_on_the_operand_stack() {
+    let mut engine = Engine::new();
+    engine.set_max_heap_objects(Some(8));
+    let source = r#"
+        fn callbacks(seed: int) -> [fn() -> int] {
+            let local: [fn() -> int] = [fn() -> int { return seed; }];
+            return local;
+        }
+        fn churn() -> int {
+            let total: int = 0;
+            for index in 0..20 {
+                let increment: fn(int) -> int = fn(value: int) -> int { return value + 1; };
+                total = increment(total);
+            }
+            return total;
+        }
+        fn add(calls: [fn() -> int], total: int) -> int { return calls[0]() + total; }
+        add(callbacks(22), churn());
+    "#;
+    assert_eq!(engine.eval(source).unwrap(), Value::Int(42));
+    engine.collect_garbage();
+    assert_eq!(engine.heap_object_count(), 0);
+}
+
+#[test]
 fn length_caps_cover_literals_interpolation_spread_and_projections() {
     let mut engine = Engine::new();
     engine.set_max_string_length(Some(3));

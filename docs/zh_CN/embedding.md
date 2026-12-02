@@ -604,7 +604,7 @@ v0.0.x 不新增脚本级 task status、通用 task payload handle 或 C ABI tas
 
 ## 取消执行和堆回收
 
-脚本闭包可在原作用域退出后继续使用捕获的绑定，环境保留到本次求值或 REPL 会话结束。Rust 宿主不应跨独立 `Engine::eval` 调用保留脚本函数供后续调用。
+本次求值或 REPL 会话内，可达的闭包在原作用域退出后仍可使用捕获的绑定；不可达的捕获环境会在执行期间回收。Rust 宿主不应跨独立 `Engine::eval` 调用保留脚本函数供后续调用。
 
 宿主可以设置 instruction budget：
 

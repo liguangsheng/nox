@@ -2,8 +2,8 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use crate::{
     bytecode::verify, match_pattern_binding_names, reject_top_level_task, stmt_span,
-    top_level_declaration_name, Compiler, Control, Diagnostic, Engine, Env, ModuleSource,
-    SourceMap, Stmt, TypeChecker, Value,
+    top_level_declaration_name, vm::Captures, Compiler, Control, Diagnostic, Engine, Env,
+    ModuleSource, SourceMap, Stmt, TypeChecker, Value,
 };
 
 /// Interactive bindings and bytecode metadata, independent of one-shot Engine evaluations.
@@ -12,7 +12,7 @@ pub struct Repl {
     checker: TypeChecker,
     compiler: Compiler,
     declared: HashSet<String>,
-    captures: Rc<RefCell<Vec<Env>>>,
+    captures: Rc<RefCell<Captures>>,
     sources: SourceMap,
 }
 
