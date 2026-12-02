@@ -12,8 +12,8 @@ use std::{
 };
 
 use nox_core::{
-    Array, Diagnostic, Engine, HostFunctionBuilder, JsonValue, LintWarning, Map, ModuleSource,
-    ProfileReport, Span, TestModuleResult, Type, Value,
+    Array, Diagnostic, Engine, HostFunctionBuilder, JsonValue, LintWarning, LocatedProfile, Map,
+    ModuleSource, ProfileReport, Span, TestModuleResult, Type, Value,
 };
 
 pub mod dap;
@@ -22,6 +22,8 @@ pub mod manifest;
 
 #[path = "lib/crypto.rs"]
 mod crypto;
+#[path = "lib/process_io.rs"]
+mod process_io;
 #[path = "lib/std_sources.rs"]
 mod std_sources;
 
@@ -970,6 +972,26 @@ impl Runtime {
             .map_err(|err| err.with_fallback_source(&path.to_string_lossy(), &source))
     }
 
+    pub fn profile_file_with_sources(
+        &mut self,
+        path: impl AsRef<Path>,
+    ) -> Result<(Value, LocatedProfile), Diagnostic> {
+        let path = path.as_ref();
+        let source = self.prepare_file_source(path)?;
+        let name = path.to_string_lossy();
+        let first_task_id = self.task_runtime.borrow().next_id();
+        let result = self
+            .engine
+            .profile_with_sources(&name, &source)
+            .map_err(|err| err.with_fallback_source(&name, &source));
+        if result.is_err() {
+            self.task_runtime
+                .borrow_mut()
+                .remove_tasks_created_since(first_task_id);
+        }
+        result
+    }
+
     pub fn eval_file(&mut self, path: impl AsRef<Path>) -> Result<Value, Diagnostic> {
         let path = path.as_ref();
         let source = self.prepare_file_source(path)?;
@@ -1047,13 +1069,7 @@ impl Runtime {
         source: &str,
         base: impl AsRef<Path>,
     ) -> Result<(), Vec<Diagnostic>> {
-        let base = base.as_ref().to_path_buf();
-        let (search_paths, external_modules) = match import_context_for_base(&base) {
-            Ok(context) => context,
-            Err(err) => return Err(vec![err]),
-        };
-        self.set_import_base_with_external(base, search_paths, external_modules);
-        self.engine.check_diagnostics(source)
+        self.check_source_diagnostics_with_overlay(source, base, HashMap::new())
     }
 
     pub fn check_source_diagnostics_with_overlay(
@@ -1062,18 +1078,10 @@ impl Runtime {
         base: impl AsRef<Path>,
         overlay: HashMap<PathBuf, String>,
     ) -> Result<(), Vec<Diagnostic>> {
-        let base = base.as_ref().to_path_buf();
-        let (search_paths, external_modules) = match import_context_for_base(&base) {
-            Ok(context) => context,
-            Err(err) => return Err(vec![err]),
-        };
-        self.set_import_base_with_overlay_and_external(
-            base,
-            search_paths,
-            overlay,
-            external_modules,
-        );
-        self.engine.check_diagnostics(source)
+        let loader = self
+            .analysis_loader(base.as_ref(), &overlay)
+            .map_err(|err| vec![err])?;
+        self.engine.check_diagnostics_with_loader(source, &loader)
     }
 
     pub fn inspect_bytecode_file(&mut self, path: impl AsRef<Path>) -> Result<String, Diagnostic> {
@@ -1121,10 +1129,7 @@ impl Runtime {
         byte_offset: usize,
         base: impl AsRef<Path>,
     ) -> Result<Option<Type>, Diagnostic> {
-        let base = base.as_ref().to_path_buf();
-        let (search_paths, external_modules) = import_context_for_base(&base)?;
-        self.set_import_base_with_external(base, search_paths, external_modules);
-        self.engine.hover_type(source, byte_offset)
+        self.hover_type_source_with_overlay(source, byte_offset, base, HashMap::new())
     }
 
     pub fn hover_type_source_with_overlay(
@@ -1134,15 +1139,32 @@ impl Runtime {
         base: impl AsRef<Path>,
         overlay: HashMap<PathBuf, String>,
     ) -> Result<Option<Type>, Diagnostic> {
-        let base = base.as_ref().to_path_buf();
-        let (search_paths, external_modules) = import_context_for_base(&base)?;
-        self.set_import_base_with_overlay_and_external(
-            base,
-            search_paths,
-            overlay,
-            external_modules,
-        );
-        self.engine.hover_type(source, byte_offset)
+        let loader = self.analysis_loader(base.as_ref(), &overlay)?;
+        self.engine
+            .hover_type_with_loader(source, byte_offset, &loader)
+    }
+
+    fn analysis_loader<'a>(
+        &self,
+        base: &'a Path,
+        overlay: &'a HashMap<PathBuf, String>,
+    ) -> Result<impl Fn(&str) -> Result<ModuleSource, Diagnostic> + 'a, Diagnostic> {
+        let filesystem = self.permissions.filesystem;
+        let (search_paths, external_modules) = if filesystem {
+            import_context_for_base(base)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        Ok(move |specifier: &str| {
+            load_module_source_inner(
+                specifier,
+                base,
+                &search_paths,
+                overlay,
+                &external_modules,
+                filesystem,
+            )
+        })
     }
 
     fn prepare_file_source(&mut self, path: &Path) -> Result<String, Diagnostic> {
@@ -1186,23 +1208,14 @@ impl Runtime {
         search_paths: Vec<PathBuf>,
         external_modules: Vec<ExternalModuleDependency>,
     ) {
-        self.set_import_base_with_overlay_and_external(
-            base,
-            search_paths,
-            HashMap::new(),
-            external_modules,
-        );
-    }
-
-    fn set_import_base_with_overlay_and_external(
-        &mut self,
-        base: PathBuf,
-        search_paths: Vec<PathBuf>,
-        overlay: HashMap<PathBuf, String>,
-        external_modules: Vec<ExternalModuleDependency>,
-    ) {
         self.engine.set_module_source_loader(move |specifier| {
-            load_module_source(specifier, &base, &search_paths, &overlay, &external_modules)
+            load_module_source(
+                specifier,
+                &base,
+                &search_paths,
+                &HashMap::new(),
+                &external_modules,
+            )
         });
     }
 }
@@ -1214,6 +1227,24 @@ pub(crate) fn load_module_source(
     overlay: &HashMap<PathBuf, String>,
     external_modules: &[ExternalModuleDependency],
 ) -> Result<ModuleSource, Diagnostic> {
+    load_module_source_inner(
+        specifier,
+        base,
+        search_paths,
+        overlay,
+        external_modules,
+        true,
+    )
+}
+
+fn load_module_source_inner(
+    specifier: &str,
+    base: &Path,
+    search_paths: &[PathBuf],
+    overlay: &HashMap<PathBuf, String>,
+    external_modules: &[ExternalModuleDependency],
+    filesystem: bool,
+) -> Result<ModuleSource, Diagnostic> {
     if let Some(source) = std_module_source(specifier)? {
         return Ok(ModuleSource::new(specifier, source));
     }
@@ -1222,9 +1253,12 @@ pub(crate) fn load_module_source(
         if let Some(source) = overlay.get(&path) {
             return Ok(ModuleSource::new(path.to_string_lossy(), source.as_str()));
         }
-        if path.is_file() {
+        if filesystem && path.is_file() {
             return read_module_source(&path);
         }
+    }
+    if !filesystem {
+        return Err(capability_required("filesystem", "load modules from disk"));
     }
     if let Some(source) = load_external_module(specifier, external_modules)? {
         return Ok(ModuleSource::new(specifier, source));
@@ -3405,8 +3439,6 @@ fn term_prompt_password(message: &str) -> Result<Value, Diagnostic> {
     }
 }
 
-const PROCESS_RUN_MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
-
 struct ProcessRunSlot {
     active: Rc<RefCell<usize>>,
 }
@@ -3507,7 +3539,7 @@ fn register_process_run_stdlib(
                                 ));
                             }
                         };
-                        match exec_process_run(
+                        match process_io::run(
                             program.as_ref(),
                             &arg_strings,
                             stdin_text.as_ref(),
@@ -3638,7 +3670,7 @@ fn register_process_run_stdlib(
                                 ));
                             }
                         };
-                        match exec_process_run(
+                        match process_io::run(
                             program.as_ref(),
                             &arg_strings,
                             stdin_text.as_ref(),
@@ -3671,147 +3703,6 @@ fn register_process_run_stdlib(
             },
         )
         .expect("stdlib function registration is static");
-}
-
-fn exec_process_run(
-    program: &str,
-    args: &[String],
-    stdin_text: &str,
-    timeout_ms: i64,
-    cwd: Option<&str>,
-    env_pairs: &[(String, String)],
-) -> Result<(i64, String, String), String> {
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
-
-    let mut command = Command::new(program);
-    command.args(args);
-    command.stdin(Stdio::piped());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
-    for (key, value) in env_pairs {
-        if value == "<unset>" {
-            command.env_remove(key);
-        } else {
-            command.env(key, value);
-        }
-    }
-
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("process_run.spawn-failed: failed to spawn '{program}': {err}"))?;
-
-    if !stdin_text.is_empty() {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(stdin_text.as_bytes()).map_err(|err| {
-                format!("process_run.stdin-write-failed: write stdin failed: {err}")
-            })?;
-        }
-    }
-    drop(child.stdin.take());
-
-    let deadline = if timeout_ms > 0 {
-        Some(Instant::now() + Duration::from_millis(timeout_ms as u64))
-    } else {
-        None
-    };
-
-    let mut stdout_buf: Vec<u8> = Vec::new();
-    let mut stderr_buf: Vec<u8> = Vec::new();
-    let mut child_stdout = child.stdout.take();
-    let mut child_stderr = child.stderr.take();
-    let mut tmp = [0u8; 4096];
-
-    loop {
-        if let Some(stdout) = child_stdout.as_mut() {
-            match stdout.read(&mut tmp) {
-                Ok(0) => {
-                    child_stdout = None;
-                }
-                Ok(n) => {
-                    if stdout_buf.len() + n > PROCESS_RUN_MAX_OUTPUT_BYTES {
-                        let _ = child.kill();
-                        return Err(format!(
-                            "process_run.output-cap-stdout: stdout exceeded {} byte cap",
-                            PROCESS_RUN_MAX_OUTPUT_BYTES
-                        ));
-                    }
-                    stdout_buf.extend_from_slice(&tmp[..n]);
-                }
-                Err(_) => {
-                    child_stdout = None;
-                }
-            }
-        }
-        if let Some(stderr) = child_stderr.as_mut() {
-            match stderr.read(&mut tmp) {
-                Ok(0) => {
-                    child_stderr = None;
-                }
-                Ok(n) => {
-                    if stderr_buf.len() + n > PROCESS_RUN_MAX_OUTPUT_BYTES {
-                        let _ = child.kill();
-                        return Err(format!(
-                            "process_run.output-cap-stderr: stderr exceeded {} byte cap",
-                            PROCESS_RUN_MAX_OUTPUT_BYTES
-                        ));
-                    }
-                    stderr_buf.extend_from_slice(&tmp[..n]);
-                }
-                Err(_) => {
-                    child_stderr = None;
-                }
-            }
-        }
-
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(mut stdout) = child_stdout.take() {
-                    let _ = stdout.read_to_end(&mut stdout_buf);
-                }
-                if let Some(mut stderr) = child_stderr.take() {
-                    let _ = stderr.read_to_end(&mut stderr_buf);
-                }
-                if stdout_buf.len() > PROCESS_RUN_MAX_OUTPUT_BYTES {
-                    return Err(format!(
-                        "process_run.output-cap-stdout: stdout exceeded {} byte cap",
-                        PROCESS_RUN_MAX_OUTPUT_BYTES
-                    ));
-                }
-                if stderr_buf.len() > PROCESS_RUN_MAX_OUTPUT_BYTES {
-                    return Err(format!(
-                        "process_run.output-cap-stderr: stderr exceeded {} byte cap",
-                        PROCESS_RUN_MAX_OUTPUT_BYTES
-                    ));
-                }
-                return Ok((
-                    status.code().unwrap_or(-1) as i64,
-                    String::from_utf8_lossy(&stdout_buf).to_string(),
-                    String::from_utf8_lossy(&stderr_buf).to_string(),
-                ));
-            }
-            Ok(None) => {
-                if let Some(deadline) = deadline {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        return Err(format!(
-                            "process_run.timeout: process timed out after {timeout_ms}ms"
-                        ));
-                    }
-                }
-                if child_stdout.is_none() && child_stderr.is_none() {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-            Err(err) => {
-                let _ = child.kill();
-                return Err(format!("process_run.wait-failed: wait failed: {err}"));
-            }
-        }
-    }
 }
 
 fn register_hash_stdlib(engine: &mut Engine) {

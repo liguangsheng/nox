@@ -6,6 +6,45 @@ use std::{
     rc::Rc,
 };
 
+#[test]
+fn repl_keeps_bindings_without_replay_and_recovers_from_failed_input() {
+    let mut engine = Engine::new();
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let observed = calls.clone();
+    engine
+        .register_host_function(HostFunctionBuilder::new("mark", Type::Null), move |_| {
+            observed.set(observed.get() + 1);
+            Ok(Value::Null)
+        })
+        .unwrap();
+    let mut repl = Repl::new(&engine);
+    repl.eval(&engine, "let n: int = 40; mark();").unwrap();
+    repl.eval(&engine, "fn next() -> int { n = n + 1; return n; }")
+        .unwrap();
+    assert_eq!(
+        repl.eval(&engine, "let (n, other) = (false, 0);")
+            .unwrap_err()
+            .code,
+        "module.name-conflict"
+    );
+    repl.eval(&engine, "let (first, second) = (1, 2);").unwrap();
+    assert_eq!(
+        repl.eval(&engine, "let first: bool = false;")
+            .unwrap_err()
+            .code,
+        "module.name-conflict"
+    );
+    assert!(repl
+        .eval(&engine, "n = 3; let invalid: int = false;")
+        .is_err());
+    assert!(repl
+        .eval(&engine, "n = 1; let invalid: int = 1 / 0;")
+        .is_err());
+    assert!(repl.eval(&engine, "invalid;").is_err());
+    assert_eq!(repl.eval(&engine, "next();").unwrap(), Value::Int(41));
+    assert_eq!(repl.eval(&engine, "next();").unwrap(), Value::Int(42));
+    assert_eq!(calls.get(), 1);
+}
 fn c_engine() -> NoxCoreEngine {
     NoxCoreEngine {
         engine: Engine::new(),
@@ -666,6 +705,26 @@ fn loads_repeated_import_once() {
         .unwrap();
     assert_eq!(value, Value::Int(42));
     assert_eq!(*observed.borrow(), 1);
+}
+
+#[test]
+fn import_namespaces_keep_distinct_module_bindings() {
+    let mut engine = Engine::new();
+    engine.set_module_loader(|specifier| {
+        Ok(match specifier {
+            "calc-a.nox" => "export fn value() -> int { return 1; }",
+            "calc_a.nox" => "export fn value() -> int { return 2; }",
+            _ => unreachable!(),
+        }
+        .to_string())
+    });
+    let a = "import \"calc-a.nox\" as left;";
+    let b = "import \"calc_a.nox\" as right;";
+    for (first, second) in [(a, b), (b, a)] {
+        let source = format!("{first}\n{second}\nleft.value() * 10 + right.value();");
+        engine.check(&source).unwrap();
+        assert_eq!(engine.eval(&source).unwrap(), Value::Int(12));
+    }
 }
 
 #[test]

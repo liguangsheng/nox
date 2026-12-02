@@ -107,7 +107,8 @@ manifest 的 `[runtime].permissions` 只声明项目期望能力，不会让 CLI
 
 `args() -> [str]` 不需要额外权限。`env_list() -> map[str, str]`、`env_get`
 和 `std/env.nox` 的 `try_get(name: str) -> option[str]` 一样受 `environment` 权限控制。
-`std/process.nox` 的 `read_stdin()` 读取完整 stdin，`print_err(value)` 向 stderr 写一行，
+`std/process.nox` 的 `read_stdin()` 按需读取 stdin 直至 EOF，未调用时不等待输入。
+`print_err(value)` 向 stderr 写一行，
 `exit(code)` 接受 `0..255` 并在脚本成功结束后作为 `nox run` 的进程退出码。
 
 ## `--version`
@@ -126,7 +127,7 @@ nox repl
 ```
 
 `repl` 从 stdin 逐行读取 Nox statement 或 expression，求值后打印非 `null` 的最终值。
-会话保留前面成功输入的顶层声明，因此可以先定义变量或函数，再在后续输入中使用。
+会话保留成功输入的顶层绑定，只执行本次输入。失败会恢复顶层绑定，不撤销共享对象的修改或已发生的宿主副作用。
 输入 `:quit`、`:exit` 或发送 EOF 退出。
 
 ## `profile` / `coverage`
@@ -146,7 +147,8 @@ true/false 次数，适合 release 前确认入口路径、语句和分支覆盖
 1-based source location）；`--ndjson` 输出函数和 operation 事件 schema（`nox.profile.event.v1` /
 `nox.coverage.event.v1`），coverage 还会输出 `kind:"statement"` / `kind:"branch"` 事件，
 便于工具流式消费。
-`--json` 与 `--ndjson` 互斥。
+两种命令沿用 `run` 的模块解析。覆盖率的 `source.file` 标识文件，`span` 是该文件内偏移。
+`--json` 与 `--ndjson` 互斥，脚本打印输出转发到 stderr。
 
 ## `trace`
 

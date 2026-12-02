@@ -589,6 +589,7 @@ let value = runtime.eval_file("examples/hello.nox")?;
 ```
 
 `RuntimePermissions::cli()` 只授予文件系统读能力。环境、定时器、网络和异步任务能力需要宿主显式打开。
+带 `base` 或 overlay 的诊断与 hover 只在本次分析使用加载器。未授予 `filesystem` 时可分析内置模块和宿主提供的 overlay，但不会读取磁盘模块。
 宿主可以用 `allow_filesystem_read_under(path)` 和 `allow_filesystem_write_under(path)`
 把脚本内 `read_text` / `exists` / `write_text` 限制到指定目录；入口文件读取和 import
 解析仍由 `eval_file` / module loader 控制，不代表脚本自动获得任意文件读写权限。
@@ -602,6 +603,8 @@ v0.0.x 不新增脚本级 task status、通用 task payload handle 或 C ABI tas
 升级路线见 [0030 - 分阶段引入 async/await](decisions/0030-staged-async-await.md)。
 
 ## 取消执行和堆回收
+
+脚本闭包可在原作用域退出后继续使用捕获的绑定，环境保留到本次求值或 REPL 会话结束。Rust 宿主不应跨独立 `Engine::eval` 调用保留脚本函数供后续调用。
 
 宿主可以设置 instruction budget：
 

@@ -193,4 +193,12 @@ record, and function objects tracked by the engine heap. VM allocations and host
 callback return values are both registered. When the limit is exceeded, the
 engine returns `runtime.heap-object-cap`. The limit is disabled by default.
 
+Path-aware Runtime analysis uses a loader scoped to that request. Without the
+filesystem capability it can still use built-in and host-supplied overlay
+modules, but it does not load from disk.
+
+Captured bindings remain live until the current evaluation or REPL session ends.
+Do not retain a script function for invocation across independent `Engine::eval`
+calls.
+
 The detailed Chinese embedding guide is available in [`../zh_CN/embedding.md`](../zh_CN/embedding.md).

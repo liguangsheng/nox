@@ -32,6 +32,11 @@ impl SourceMap {
             .map_or(span, |(offset, _)| span.unshifted(offset))
     }
 
+    pub(crate) fn lookup(&self, span: Span) -> Option<(&ModuleSource, Span)> {
+        self.import_at(span)
+            .map(|(offset, source)| (source, span.unshifted(offset)))
+    }
+
     pub(crate) fn locate(&self, mut diagnostic: Diagnostic) -> Diagnostic {
         self.locate_span(&mut diagnostic.span, &mut diagnostic.source);
         for frame in &mut diagnostic.stack_frames {

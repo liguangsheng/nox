@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn escaped_closures_keep_separate_live_bindings() {
+    let mut engine = Engine::new();
+    let source = r#"
+        fn counter(seed: int) -> fn() -> int {
+            let count: int = seed;
+            return fn() -> int { count = count + 1; return count; };
+        }
+        let a: fn() -> int = counter(0);
+        let b: fn() -> int = counter(10);
+        a();
+        a() * 100 + b();
+    "#;
+    engine.check(source).unwrap();
+    assert_eq!(engine.eval(source).unwrap(), Value::Int(211));
+    engine.collect_garbage();
+    assert_eq!(engine.heap_object_count(), 0);
+}
+
+#[test]
+fn length_caps_cover_literals_interpolation_spread_and_projections() {
+    let mut engine = Engine::new();
+    engine.set_max_string_length(Some(3));
+    for source in [r#""abcd";"#, r#""x${123}";"#, r#""a" + "bcd";"#] {
+        assert_eq!(
+            engine.eval(source).unwrap_err().code,
+            "runtime.string-length-cap"
+        );
+    }
+    assert_eq!(engine.eval(r#""x${12}";"#).unwrap(), Value::string("x12"));
+
+    engine.set_max_array_length(Some(2));
+    let source = r#"let values: map[str, int] = {"a": 1, "b": 2, "c": 3};"#;
+    for expression in ["map_keys(values);", "map_values(values);"] {
+        assert_eq!(
+            engine
+                .eval(&format!("{source} {expression}"))
+                .unwrap_err()
+                .code,
+            "runtime.array-length-cap"
+        );
+    }
+    assert_eq!(
+        engine
+            .eval("let values: [int] = [1, 2]; [...values, 3];")
+            .unwrap_err()
+            .code,
+        "runtime.array-length-cap"
+    );
+    let value = engine
+        .eval(r#"let m: map[str, int] = {"a": 1, "b": 2}; map_values(m);"#)
+        .unwrap();
+    let Value::Array(projected) = value else {
+        panic!("expected projected array")
+    };
+    assert_eq!(projected.snapshot(), [Value::Int(1), Value::Int(2)]);
+    assert_eq!(projected.try_push(Value::Int(3)), Err(2));
+}
+
+#[test]
 fn parses_and_runs_variables_arithmetic_and_assignment() {
     let mut engine = Engine::new();
     let value = engine

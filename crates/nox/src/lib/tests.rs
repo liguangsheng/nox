@@ -906,6 +906,105 @@ fn term_disable_echo_reports_invalid_fd() {
 }
 
 #[test]
+fn source_analysis_does_not_grant_or_replace_execution_loader() {
+    let dir = std::env::temp_dir().join(format!("nox-analysis-loader-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("library.nox");
+    let script = "import \"library.nox\" as lib; lib.answer();";
+    let helper = "export fn answer() -> int { return 42; }";
+    fs::write(&path, helper).unwrap();
+
+    let mut denied = Runtime::new();
+    let errors = denied
+        .check_source_diagnostics_with_base(script, &dir)
+        .unwrap_err();
+    assert_eq!(errors[0].code, "permission.denied");
+    assert!(denied.hover_type_source_with_base(script, 0, &dir).is_err());
+    denied
+        .check_source_diagnostics_with_overlay(
+            script,
+            &dir,
+            HashMap::from([(path, helper.to_string())]),
+        )
+        .unwrap();
+    assert!(denied.eval(script).is_err());
+
+    let mut allowed = Runtime::with_permissions(RuntimePermissions::cli());
+    allowed
+        .check_source_diagnostics_with_base(script, &dir)
+        .unwrap();
+    assert!(allowed.eval(script).is_err());
+    allowed
+        .engine_mut()
+        .set_module_loader(|_| Ok("export fn answer() -> int { return 7; }".into()));
+    assert!(allowed
+        .check_source_diagnostics_with_base("import \"missing.nox\";", &dir)
+        .is_err());
+    assert_eq!(allowed.eval(script).unwrap(), Value::Int(7));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn process_io_enforces_timeout_and_independent_output_limits() {
+    let run = |script: &str, input: &str, timeout| {
+        process_io::run(
+            "sh",
+            &["-c".into(), script.into()],
+            input,
+            timeout,
+            None,
+            &[],
+        )
+    };
+    let (status, stdout, stderr) = run(
+        "printf error >&2; printf result; read line; printf '%s' \"$line\"",
+        "input\n",
+        5000,
+    )
+    .unwrap();
+    assert_eq!(
+        (status, stdout.as_str(), stderr.as_str()),
+        (0, "resultinput", "error")
+    );
+
+    let started = Instant::now();
+    let error = run("exec sleep 3", &"x".repeat(512 * 1024), 50).unwrap_err();
+    assert!(error.starts_with("process_run.timeout:"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    let error = run("head -c 4194305 /dev/zero >&2", "", 5000).unwrap_err();
+    assert!(
+        error.starts_with("process_run.output-cap-stderr:"),
+        "{error}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn process_io_timeout_reaps_the_direct_child() {
+    let dir = env::temp_dir().join(format!("nox-process-reap-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("child.pid");
+    let args = [
+        "-c".into(),
+        "printf '%s' \"$$\" > \"$1\"; exec sleep 3".into(),
+        "nox-process-fixture".into(),
+        pid_file.to_string_lossy().into_owned(),
+    ];
+    let result = process_io::run("sh", &args, "", 300, None, &[]).unwrap_err();
+    let pid = fs::read_to_string(&pid_file)
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    let alive = Path::new("/proc").join(pid.to_string()).exists();
+    fs::remove_dir_all(dir).unwrap();
+
+    assert!(result.starts_with("process_run.timeout:"), "{result}");
+    assert!(!alive, "direct child was not reaped");
+}
+
+#[test]
 fn process_run_requires_capability() {
     let mut runtime = Runtime::new();
     runtime.set_import_base(std::env::temp_dir(), Vec::new());

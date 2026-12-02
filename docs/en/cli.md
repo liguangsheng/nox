@@ -169,10 +169,17 @@ non-default `--cache-dir`.
 `std/process.nox` also provides `read_stdin()`, `print_err(value)`, and
 `exit(code)`. `exit(code)` accepts `0..255`; when the script finishes
 successfully, `nox run` uses that value as the process exit code.
+The CLI only reads stdin if the script calls `read_stdin()`.
 
-`nox repl` reads statements and expressions from stdin, keeps successful top-level declarations for the session, prints non-null results, and exits on EOF, `:quit`, or `:exit`.
+`nox repl` keeps top-level bindings and executes each input only once. A failed
+input restores the top-level bindings but does not undo changes to shared values
+or host effects. EOF, `:quit`, and `:exit` end the session.
 
 `nox profile <file.nox>` runs the script and prints a tab-separated function profile with `function`, `call_count`, and `total_us`, followed by operation rows for VM hot paths such as host callbacks, container literals, indexing, match patterns, and map helpers. Recursive script calls are counted through the VM call path. `nox coverage <file.nox>` reuses the same execution data and reports covered functions plus VM span statement execution counts and branch true/false counts. `nox coverage --json` includes additive `statements` and `branches` arrays with byte spans and 1-based source locations; `--ndjson` emits `kind:"statement"` and `kind:"branch"` events. `nox trace [--ndjson] <file.nox>` emits `nox.trace.event.v1` NDJSON events for run start, static capability summary, per-capability `permission_check` requirements, runtime `io` / `timer` / `task` events, captured stdout/stderr, function and operation profile rows, host callback summaries, per-call `host_callback_call` enter/exit events, diagnostics, and run finish. Runtime `io` events cover stdout/stderr writes, stdin reads, top-level file helpers, and `std/fs.nox` filesystem operations. Diagnostic trace events carry the same `trace_id` and `seq` envelope as other events plus `span`, `source`, and runtime `stack_frames` when available.
+
+`profile` and `coverage` resolve imports as `run` does. Coverage locations include
+`source.file`, and spans are byte offsets within that file. JSON and NDJSON output
+write script output to stderr rather than mixing it with report records.
 
 `nox dap` starts the stdio Debug Adapter Protocol adapter. The VS Code extension uses it for Nox launch configurations, breakpoints, conditional breakpoint evaluation, exception breakpoint filters, stepping requests, stack frames, scopes, and variables. Conditional breakpoints support simple `result == value` / `result != value` checks after launch evaluation; unmatched conditional breakpoints terminate instead of reporting a false stop. With the `raised` exception filter enabled, launch-time runtime errors report a stopped event with `reason:"exception"`. `variables` accepts optional `depth` / `maxDepth` arguments: depth `0` suppresses expandable child references, while larger values expose a depth-limited `debugState` child plus condition/exception debug state.
 

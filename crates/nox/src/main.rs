@@ -3,7 +3,7 @@ use std::{
     env,
     fmt::Write,
     fs, io,
-    io::{BufRead, Read},
+    io::BufRead,
     path::{Path, PathBuf},
     process::{self, Command},
 };
@@ -110,7 +110,6 @@ fn main() {
                 let script_args = args.collect();
                 let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
                 runtime.set_args(script_args);
-                prepare_process_stdin(&mut runtime);
                 match runtime.eval_file(&path) {
                     Ok(value) => {
                         print_process_stderr(&mut runtime);
@@ -130,7 +129,6 @@ fn main() {
             let script_args = args.collect();
             let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
             runtime.set_args(script_args);
-            prepare_process_stdin(&mut runtime);
             match runtime.eval_file(&path) {
                 Ok(value) => {
                     print_process_stderr(&mut runtime);
@@ -1399,17 +1397,17 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
         eprintln!("missing script path");
         return 2;
     };
-    let source = match fs::read_to_string(&path) {
-        Ok(source) => source,
-        Err(err) => {
-            eprintln!("{path}: failed to read: {err}");
-            return 1;
-        }
-    };
     let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
-    let result = runtime.profile(&source);
+    let machine_output = json || ndjson;
+    runtime.set_mock_stdout(machine_output);
+    let result = runtime.profile_file_with_sources(&path);
+    if machine_output {
+        eprint!("{}", runtime.take_stdout());
+    }
+    print_process_stderr(&mut runtime);
     match result {
-        Ok((value, profile)) => {
+        Ok((value, located)) => {
+            let profile = &located.report;
             if json {
                 use std::fmt::Write as _;
                 let mut json_out = String::new();
@@ -1454,8 +1452,7 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
                         }
                         write_coverage_statement_json(
                             &mut json_out,
-                            &source,
-                            *span,
+                            located.locate(*span),
                             row.execution_count,
                         );
                     }
@@ -1466,8 +1463,7 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
                         }
                         write_coverage_branch_json(
                             &mut json_out,
-                            &source,
-                            *span,
+                            located.locate(*span),
                             row.true_count,
                             row.false_count,
                         );
@@ -1517,8 +1513,7 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
                         .unwrap();
                         write_coverage_statement_fields(
                             &mut line,
-                            &source,
-                            *span,
+                            located.locate(*span),
                             row.execution_count,
                         );
                         line.push('}');
@@ -1530,8 +1525,7 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
                             .unwrap();
                         write_coverage_branch_fields(
                             &mut line,
-                            &source,
-                            *span,
+                            located.locate(*span),
                             row.true_count,
                             row.false_count,
                         );
@@ -1544,17 +1538,19 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
                 for (function, row) in &profile.functions {
                     println!("coverage\t{function}\t{}", row.call_count > 0);
                 }
-                println!("coverage\tstatement\tstart\tend\texecution_count");
+                println!("coverage\tstatement\tstart\tend\texecution_count\tfile");
                 for (span, row) in &profile.statements {
+                    let (file, _, span) = located.locate(*span);
                     println!(
-                        "coverage\tstatement\t{}\t{}\t{}",
+                        "coverage\tstatement\t{}\t{}\t{}\t{file}",
                         span.start, span.end, row.execution_count
                     );
                 }
-                println!("coverage\tbranch\tstart\tend\ttrue_count\tfalse_count");
+                println!("coverage\tbranch\tstart\tend\ttrue_count\tfalse_count\tfile");
                 for (span, row) in &profile.branches {
+                    let (file, _, span) = located.locate(*span);
                     println!(
-                        "coverage\tbranch\t{}\t{}\t{}\t{}",
+                        "coverage\tbranch\t{}\t{}\t{}\t{}\t{file}",
                         span.start, span.end, row.true_count, row.false_count
                     );
                 }
@@ -1578,61 +1574,61 @@ fn run_profile(raw_args: Vec<String>, coverage: bool) -> i32 {
                     }
                 }
             }
-            print_run_value(&value);
+            if !machine_output {
+                print_run_value(&value);
+            }
             0
         }
         Err(err) => {
-            print_diagnostic(&path, &err.with_fallback_source(&path, &source));
+            print_diagnostic(&path, &err);
             1
         }
     }
 }
 
+type CoverageLocation<'a> = (&'a str, &'a str, Span);
+
 fn write_coverage_statement_json(
     out: &mut String,
-    source: &str,
-    span: nox_core::Span,
+    location: CoverageLocation<'_>,
     execution_count: u64,
 ) {
     out.push('{');
-    write_coverage_statement_fields(out, source, span, execution_count);
+    write_coverage_statement_fields(out, location, execution_count);
     out.push('}');
 }
 
 fn write_coverage_statement_fields(
     out: &mut String,
-    source: &str,
-    span: nox_core::Span,
+    location: CoverageLocation<'_>,
     execution_count: u64,
 ) {
     use std::fmt::Write as _;
 
-    write_span_source_fields(out, source, span);
+    write_span_source_fields(out, location);
     write!(out, ",\"execution_count\":{execution_count}").unwrap();
 }
 
 fn write_coverage_branch_json(
     out: &mut String,
-    source: &str,
-    span: nox_core::Span,
+    location: CoverageLocation<'_>,
     true_count: u64,
     false_count: u64,
 ) {
     out.push('{');
-    write_coverage_branch_fields(out, source, span, true_count, false_count);
+    write_coverage_branch_fields(out, location, true_count, false_count);
     out.push('}');
 }
 
 fn write_coverage_branch_fields(
     out: &mut String,
-    source: &str,
-    span: nox_core::Span,
+    location: CoverageLocation<'_>,
     true_count: u64,
     false_count: u64,
 ) {
     use std::fmt::Write as _;
 
-    write_span_source_fields(out, source, span);
+    write_span_source_fields(out, location);
     write!(
         out,
         ",\"true_count\":{true_count},\"false_count\":{false_count},\"covered\":{}",
@@ -1641,15 +1637,15 @@ fn write_coverage_branch_fields(
     .unwrap();
 }
 
-fn write_span_source_fields(out: &mut String, source: &str, span: nox_core::Span) {
+fn write_span_source_fields(out: &mut String, (file, source, span): CoverageLocation<'_>) {
     use std::fmt::Write as _;
 
     let (line, column) = source_line_column(source, span.start);
     let (end_line, end_column) = source_line_column(source, span.end);
     write!(
         out,
-        "\"span\":{{\"start\":{},\"end\":{}}},\"source\":{{\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{}}}",
-        span.start, span.end, line, column, end_line, end_column
+        "\"span\":{{\"start\":{},\"end\":{}}},\"source\":{{\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{},\"file\":\"{}\"}}",
+        span.start, span.end, line, column, end_line, end_column, json_escape(file)
     )
     .unwrap();
 }
@@ -1899,7 +1895,9 @@ fn runtime_trace_value_json(value: &RuntimeTraceValue) -> String {
 fn run_repl() -> i32 {
     let stdin = io::stdin();
     let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
-    let mut history = String::new();
+    // The prompt stream belongs to the REPL, not to script read_stdin calls.
+    runtime.set_stdin(String::new());
+    let mut repl = nox_core::Repl::new(runtime.engine());
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(line) => line,
@@ -1916,15 +1914,9 @@ fn run_repl() -> i32 {
             return 0;
         }
         let source = repl_source(trimmed);
-        let mut eval_source = history.clone();
-        eval_source.push_str(&source);
-        eval_source.push('\n');
-        match runtime.eval(&eval_source) {
-            Ok(value) => {
-                print_run_value(&value);
-                history = eval_source;
-            }
-            Err(err) => print_diagnostic("<repl>", &err.with_source("<repl>", &eval_source)),
+        match repl.eval(runtime.engine(), &source) {
+            Ok(value) => print_run_value(&value),
+            Err(err) => print_diagnostic("<repl>", &err.with_fallback_source("<repl>", &source)),
         }
     }
     0
@@ -1941,13 +1933,6 @@ fn repl_source(input: &str) -> String {
 fn print_run_value(value: &Value) {
     if !matches!(value, Value::Null) {
         println!("{value}");
-    }
-}
-
-fn prepare_process_stdin(runtime: &mut Runtime) {
-    let mut input = String::new();
-    if io::stdin().read_to_string(&mut input).is_ok() {
-        runtime.set_stdin(input);
     }
 }
 

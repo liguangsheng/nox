@@ -304,7 +304,7 @@ xml.escape_text("<nox>");
 | `std/process.nox` | `read_stdin() -> str` | 无 | n/a |
 | `std/process.nox` | `print_err(value: str) -> null` | 无 | n/a |
 | `std/process.nox` | `exit(code: int) -> null` | 无 | n/a |
-| `std/process.nox` | `run(program: str, args: [str], stdin: str, timeout_ms: int) -> result[(int, str, str), str]` | `process_run` | 返回 `(exit_code, stdout, stderr)`；输出上限 4 MiB；timeout > 0 触发 kill |
+| `std/process.nox` | `run(program: str, args: [str], stdin: str, timeout_ms: int) -> result[(int, str, str), str]` | `process_run` | Unix 上返回 `(exit_code, stdout, stderr)`；两路输出各限 4 MiB；正超时同时约束 I/O 和等待 |
 | `std/process.nox` | `run_with(program: str, args: [str], stdin: str, timeout_ms: int, cwd: str, env_pairs: [(str, str)]) -> result[(int, str, str), str]` | `process_run` | 同 `run`，额外支持工作目录与环境变量覆盖：`cwd` 为空时继承当前工作目录，非空作为 `Command::current_dir`；`env_pairs` 在继承父进程环境基础上叠加 key/value（空列表表示完全继承），value 为 `"<unset>"` 时删除该变量，空字符串表示设置为空值；单 runtime 默认最多同时运行 8 个子进程 |
 
 压缩/归档格式、protobuf、SQLite/database driver 和 HTTPS/TLS 仍暂缓；这些能力需要更大的
@@ -315,10 +315,14 @@ xml.escape_text("<nox>");
 - `process_run.allowlist-denied`：可执行名不在 `process_run_allowlist`。
 - `process_run.concurrent-limit`：达到单 runtime 子进程并发上限。
 - `process_run.spawn-failed`：OS 拒绝创建子进程（命令不存在、无权限等）。
-- `process_run.timeout`：子进程超过 `timeout_ms` 已被 kill。
-- `process_run.output-cap-stdout` / `process_run.output-cap-stderr`：输出超过 4 MiB 上限，子进程被 kill。
+- `process_run.timeout`：达到正的 `timeout_ms`；仍在运行的直接子进程会被终止并回收。
+- `process_run.output-cap-stdout` / `process_run.output-cap-stderr`：对应输出超过 4 MiB 上限。
 - `process_run.stdin-write-failed`：写 stdin 到子进程管道失败。
+- `process_run.output-read-failed`：读取 stdout 或 stderr 失败。
 - `process_run.wait-failed`：等待子进程时 OS 报错。
+- `process_run.unsupported-platform`：当前平台未实现有界子进程 I/O，不启动子进程。
+
+`run` 和 `run_with` 只管理直接子进程，不管理它自行启动的进程组。
 
 冒号后是人类可读的详细信息；消费者按第一个 `: ` 拆分 code 与 message。
 | `std/path.nox` | `join(left: str, right: str) -> str` | 无 | n/a |

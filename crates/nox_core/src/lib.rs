@@ -12,6 +12,7 @@ mod format_comments;
 mod heap;
 mod lexer;
 mod parser;
+mod repl;
 mod source_map;
 mod typecheck;
 mod vm;
@@ -63,6 +64,7 @@ pub use ffi::{
 use heap::GcHeap;
 use lexer::lex;
 use parser::{parse, parse_all};
+pub use repl::Repl;
 use source_map::SourceMap;
 use typecheck::TypeChecker;
 use vm::{value_type, Control, Env, EnvData, Vm};
@@ -470,17 +472,27 @@ fn top_level_declaration_span(statement: &Stmt) -> Span {
 }
 
 fn internal_import_name(specifier: &str, name: &str) -> String {
-    let escaped = specifier
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '$'
-            }
-        })
-        .collect::<String>();
-    format!("$import${escaped}${name}")
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut symbol = String::from("$import$");
+    for byte in specifier.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            symbol.push(char::from(byte));
+        } else {
+            symbol.push('%');
+            symbol.push(char::from(HEX[(byte >> 4) as usize]));
+            symbol.push(char::from(HEX[(byte & 15) as usize]));
+        }
+    }
+    symbol.push('$');
+    symbol.push_str(name);
+    symbol
+}
+
+fn is_std_json_from_json_name(name: &str) -> bool {
+    matches!(
+        name,
+        "$import$std%2fjson%2enox$from_json" | "__nox_std_json_from_json"
+    )
 }
 
 struct NameRewriter {
@@ -2734,7 +2746,7 @@ enum FunctionKind {
 }
 
 type HostCallback = dyn Fn(&[Value]) -> Result<Value, Diagnostic>;
-type ModuleLoader = dyn Fn(&str) -> Result<ModuleSource, Diagnostic>;
+type ModuleLoader<'a> = dyn Fn(&str) -> Result<ModuleSource, Diagnostic> + 'a;
 type TaskAwaiter = dyn Fn(Span) -> Result<Value, Diagnostic>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2744,6 +2756,21 @@ pub struct ProfileReport {
     pub host_callbacks: Vec<HostCallbackTraceEvent>,
     pub statements: BTreeMap<Span, StatementCoverage>,
     pub branches: BTreeMap<Span, BranchCoverage>,
+}
+
+/// A profile whose spans retain their source identities.
+pub struct LocatedProfile {
+    pub report: ProfileReport,
+    entry: ModuleSource,
+    sources: SourceMap,
+}
+
+impl LocatedProfile {
+    /// Map a profile span to (source name, source text, local byte span).
+    pub fn locate(&self, span: Span) -> (&str, &str, Span) {
+        let (source, local) = self.sources.lookup(span).unwrap_or((&self.entry, span));
+        (&source.name, &source.text, local)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -3055,7 +3082,7 @@ impl ModuleGraph {
     fn load(
         &mut self,
         specifier: &str,
-        loader: Option<&Rc<ModuleLoader>>,
+        loader: Option<&Rc<ModuleLoader<'static>>>,
     ) -> Result<ModuleSource, Diagnostic> {
         if let Some(source) = self.overlay.get(specifier) {
             return Ok(ModuleSource::new(specifier, source.as_str()));
@@ -3078,13 +3105,13 @@ impl ModuleGraph {
 pub struct Session {
     engine: Engine,
     graph: Rc<RefCell<ModuleGraph>>,
-    module_loader: Rc<RefCell<Option<Rc<ModuleLoader>>>>,
+    module_loader: Rc<RefCell<Option<Rc<ModuleLoader<'static>>>>>,
 }
 
 impl Session {
     pub fn new() -> Self {
         let graph = Rc::new(RefCell::new(ModuleGraph::new()));
-        let module_loader: Rc<RefCell<Option<Rc<ModuleLoader>>>> = Rc::new(RefCell::new(None));
+        let module_loader = Rc::new(RefCell::new(None));
         let mut engine = Engine::new();
         let graph_for_loader = graph.clone();
         let loader_for_loader = module_loader.clone();
@@ -3179,7 +3206,7 @@ impl Default for Session {
 #[derive(Default)]
 pub struct Engine {
     host_functions: HashMap<String, HostFunction>,
-    module_loader: Option<Rc<ModuleLoader>>,
+    module_loader: Option<Rc<ModuleLoader<'static>>>,
     test_output_snapshot: Option<Rc<dyn Fn() -> (String, String)>>,
     instruction_budget: Option<usize>,
     max_call_stack_depth: Option<usize>,
@@ -3235,6 +3262,16 @@ impl Engine {
     where
         F: Fn(&[Value]) -> Result<Value, Diagnostic> + 'static,
     {
+        self.register_host_callback(builder, Rc::new(callback))
+    }
+
+    // Share registration code across callback types.
+    #[inline(never)]
+    fn register_host_callback(
+        &mut self,
+        builder: HostFunctionBuilder,
+        callback: Rc<HostCallback>,
+    ) -> Result<(), Diagnostic> {
         if builder.name.is_empty() {
             return Err(Diagnostic::new(
                 "host function name cannot be empty",
@@ -3248,9 +3285,7 @@ impl Engine {
             type_params: builder.type_params,
             params: builder.params,
             return_type: builder.return_type,
-            kind: FunctionKind::Host {
-                callback: Rc::new(callback),
-            },
+            kind: FunctionKind::Host { callback },
         });
         self.host_functions.insert(
             builder.name,
@@ -3344,15 +3379,41 @@ impl Engine {
 
     pub fn eval(&mut self, source: &str) -> Result<Value, Diagnostic> {
         let (bytecode, sources) = self.compile_source(source)?;
-        self.execute(&bytecode, &sources, None)
+        self.execute(&bytecode, &sources, None, false)
             .map_err(|error| sources.locate(error))
     }
 
     pub fn profile(&mut self, source: &str) -> Result<(Value, ProfileReport), Diagnostic> {
         let (bytecode, sources) = self.compile_source(source)?;
+        self.profile_compiled(&bytecode, &sources, false)
+    }
+
+    pub fn profile_with_sources(
+        &mut self,
+        name: &str,
+        source: &str,
+    ) -> Result<(Value, LocatedProfile), Diagnostic> {
+        let (bytecode, sources) = self.compile_source(source)?;
+        let (value, report) = self.profile_compiled(&bytecode, &sources, true)?;
+        Ok((
+            value,
+            LocatedProfile {
+                report,
+                entry: ModuleSource::new(name, source),
+                sources,
+            },
+        ))
+    }
+
+    fn profile_compiled(
+        &self,
+        bytecode: &BytecodeModule,
+        sources: &SourceMap,
+        keep_sources: bool,
+    ) -> Result<(Value, ProfileReport), Diagnostic> {
         let profile = Rc::new(RefCell::new(ProfileReport::default()));
         let value = self
-            .execute(&bytecode, &sources, Some(profile.clone()))
+            .execute(bytecode, sources, Some(profile.clone()), keep_sources)
             .map_err(|error| sources.locate(error))?;
         let report = profile.take();
         Ok((value, report))
@@ -3505,11 +3566,27 @@ impl Engine {
     }
 
     pub fn check_diagnostics(&mut self, source: &str) -> Result<(), Vec<Diagnostic>> {
+        self.check_diagnostics_inner(source, self.module_loader.as_deref())
+    }
+
+    /// Check with a loader that is used only for this call.
+    pub fn check_diagnostics_with_loader(
+        &self,
+        source: &str,
+        loader: &ModuleLoader<'_>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.check_diagnostics_inner(source, Some(loader))
+    }
+
+    fn check_diagnostics_inner(
+        &self,
+        source: &str,
+        loader: Option<&ModuleLoader<'_>>,
+    ) -> Result<(), Vec<Diagnostic>> {
         let tokens = lex(source).map_err(|err| vec![err])?;
         let module = parse_all(tokens)?;
         let mut sources = SourceMap::new(source);
-        let module = self
-            .resolve_imports(module, &mut sources)
+        let module = Self::resolve_imports(module, &mut sources, loader)
             .map_err(|err| vec![sources.locate(err)])?;
         TypeChecker::new_with_hosts(&self.host_functions)
             .check_module_all(&module)
@@ -3562,11 +3639,29 @@ impl Engine {
         source: &str,
         byte_offset: usize,
     ) -> Result<Option<Type>, Diagnostic> {
+        self.hover_type_inner(source, byte_offset, self.module_loader.as_deref())
+    }
+
+    /// Resolve a hover with a loader that is used only for this call.
+    pub fn hover_type_with_loader(
+        &self,
+        source: &str,
+        byte_offset: usize,
+        loader: &ModuleLoader<'_>,
+    ) -> Result<Option<Type>, Diagnostic> {
+        self.hover_type_inner(source, byte_offset, Some(loader))
+    }
+
+    fn hover_type_inner(
+        &self,
+        source: &str,
+        byte_offset: usize,
+        loader: Option<&ModuleLoader<'_>>,
+    ) -> Result<Option<Type>, Diagnostic> {
         let tokens = lex(source)?;
         let module = parse(tokens)?;
         let mut sources = SourceMap::new(source);
-        let module = self
-            .resolve_imports(module, &mut sources)
+        let module = Self::resolve_imports(module, &mut sources, loader)
             .map_err(|err| sources.locate(err))?;
         TypeChecker::new_hover(&self.host_functions, byte_offset)
             .hover_type(&module)
@@ -3588,37 +3683,38 @@ impl Engine {
         module: Module,
         sources: &mut SourceMap,
     ) -> Result<BytecodeModule, Diagnostic> {
-        let module = self.resolve_imports(module, sources)?;
+        let module = Self::resolve_imports(module, sources, self.module_loader.as_deref())?;
         TypeChecker::new_with_hosts(&self.host_functions).check_module(&module)?;
         compile_verified(&module)
     }
 
     fn resolve_imports(
-        &self,
         module: Module,
         sources: &mut SourceMap,
+        loader: Option<&ModuleLoader<'_>>,
     ) -> Result<Module, Diagnostic> {
         let mut loading = Vec::new();
         let mut statements = Vec::new();
         let mut namespace_surfaces = HashMap::new();
-        let entry = self.resolve_imports_inner(
+        let entry = Self::resolve_imports_inner(
             module,
             &mut loading,
             &mut statements,
             &mut namespace_surfaces,
             sources,
+            loader,
         )?;
         statements.extend(entry.statements);
         Ok(Module { statements })
     }
 
     fn resolve_imports_inner(
-        &self,
         module: Module,
         loading: &mut Vec<String>,
         imports: &mut Vec<Stmt>,
         namespace_surfaces: &mut HashMap<String, HashMap<String, String>>,
         sources: &mut SourceMap,
+        loader: Option<&ModuleLoader<'_>>,
     ) -> Result<Module, Diagnostic> {
         let top_level_names = module
             .statements
@@ -3664,23 +3760,24 @@ impl Engine {
                     span,
                 ));
             }
-            let Some(loader) = &self.module_loader else {
+            let Some(load) = loader else {
                 return Err(Diagnostic::new("module import requires a loader", span));
             };
             loading.push(path.clone());
-            let source = loader(&path).map_err(|mut error| {
+            let source = load(&path).map_err(|mut error| {
                 if error.source.is_none() && error.span == (Span { start: 0, end: 0 }) {
                     error.span = span;
                 }
                 error
             })?;
             let imported = sources.parse_import(source)?;
-            let imported = self.resolve_imports_inner(
+            let imported = Self::resolve_imports_inner(
                 imported,
                 loading,
                 imports,
                 namespace_surfaces,
                 sources,
+                loader,
             )?;
             let members = module_export_members(&imported);
             let imported = if alias.is_some() {
@@ -3730,9 +3827,10 @@ impl Engine {
         module: &BytecodeModule,
         sources: &SourceMap,
         profile: Option<Rc<RefCell<ProfileReport>>>,
+        keep_sources: bool,
     ) -> Result<Value, Diagnostic> {
         let mut vm = self.create_vm(self.root_env(), sources);
-        vm.set_profile(profile.clone());
+        vm.set_profile(profile.clone(), keep_sources);
         let start = profile.as_ref().map(|_| std::time::Instant::now());
         let value = match vm.execute(module)? {
             Control::Value(value) | Control::Return(value) => value,

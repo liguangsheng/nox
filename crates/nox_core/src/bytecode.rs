@@ -4,8 +4,9 @@ use std::{
 };
 
 use crate::{
-    vm::flat_instruction_span, ArrayElement, BinaryOp, Diagnostic, Expr, ExprKind, MapEntry,
-    MatchCaseValue, Module, Param, Span, Stmt, StringInterpolationPart, Type, UnaryOp, Value,
+    is_std_json_from_json_name, vm::flat_instruction_span, ArrayElement, BinaryOp, Diagnostic,
+    Expr, ExprKind, MapEntry, MatchCaseValue, Module, Param, Span, Stmt, StringInterpolationPart,
+    Type, UnaryOp, Value,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,7 +231,7 @@ pub(crate) enum MapInstructionEntry {
     Spread,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct JsonDecodeSchema {
     pub(crate) records: BTreeMap<String, Vec<(String, Type)>>,
     pub(crate) enums: BTreeMap<String, Vec<(String, Option<Type>)>>,
@@ -643,6 +644,7 @@ pub(crate) struct ByteStringInterpolationPart {
     expression: Option<ByteExpr>,
 }
 
+#[derive(Clone, Default)]
 pub(crate) struct Compiler {
     enum_names: HashSet<String>,
     top_level_functions: HashSet<String>,
@@ -1001,6 +1003,29 @@ impl<'a> Verifier<'a> {
 
 impl Compiler {
     pub(crate) fn compile_module(module: &Module) -> BytecodeModule {
+        Self::for_module(module).compile_statements(&module.statements)
+    }
+
+    pub(crate) fn compile_increment(&mut self, module: &Module) -> BytecodeModule {
+        let next = Self::for_module(module);
+        self.enum_names.extend(next.enum_names);
+        self.top_level_functions.extend(next.top_level_functions);
+        self.json_decode_schema
+            .records
+            .extend(next.json_decode_schema.records);
+        self.json_decode_schema
+            .enums
+            .extend(next.json_decode_schema.enums);
+        for (name, methods) in next.trait_method_dispatch {
+            self.trait_method_dispatch
+                .entry(name)
+                .or_default()
+                .extend(methods);
+        }
+        self.compile_statements(&module.statements)
+    }
+
+    fn for_module(module: &Module) -> Self {
         let enum_names = module
             .statements
             .iter()
@@ -1079,7 +1104,6 @@ impl Compiler {
             trait_method_dispatch,
             json_decode_schema,
         }
-        .compile_statements(&module.statements)
     }
 
     fn compile_statements(&self, statements: &[Stmt]) -> BytecodeModule {
@@ -2658,8 +2682,4 @@ impl Compiler {
             instruction => instruction,
         }
     }
-}
-
-fn is_std_json_from_json_name(name: &str) -> bool {
-    name == "$import$std$json$nox$from_json" || name == "__nox_std_json_from_json"
 }

@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    type_implements_marker, ArrayElement, BinaryOp, ConstraintMarker, Diagnostic, EnumVariant,
-    Expr, ExprKind, HostFunction, MapEntry, MatchCaseValue, Module, RecordField, Span, Stmt, Type,
-    UnaryOp, Value,
+    is_std_json_from_json_name, type_implements_marker, ArrayElement, BinaryOp, ConstraintMarker,
+    Diagnostic, EnumVariant, Expr, ExprKind, HostFunction, MapEntry, MatchCaseValue, Module,
+    RecordField, Span, Stmt, Type, UnaryOp, Value,
 };
 
 #[derive(Debug, Clone)]
@@ -40,6 +40,7 @@ struct Binding {
     is_const: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct TypeChecker {
     scopes: Vec<HashMap<String, Binding>>,
     returns: Vec<Type>,
@@ -102,6 +103,10 @@ impl TypeChecker {
     }
 
     pub(crate) fn check_module(mut self, module: &Module) -> Result<(), Diagnostic> {
+        self.check_increment(module)
+    }
+
+    pub(crate) fn check_increment(&mut self, module: &Module) -> Result<(), Diagnostic> {
         self.validate_top_level_declaration_names(&module.statements)?;
         self.collect_type_aliases(&module.statements)?;
         self.collect_records(&module.statements)?;
@@ -176,9 +181,6 @@ impl TypeChecker {
             let Some((name, span)) = top_level_declaration(statement) else {
                 continue;
             };
-            if is_internal_import_name(name) {
-                continue;
-            }
             if is_option_result_constructor_name(name) {
                 return Err(Diagnostic::new(
                     format!("name '{name}' is reserved for option/result construction"),
@@ -3121,10 +3123,6 @@ fn top_level_declaration(statement: &Stmt) -> Option<(&str, Span)> {
     }
 }
 
-fn is_internal_import_name(name: &str) -> bool {
-    name.starts_with("$import$")
-}
-
 fn is_option_result_constructor_name(name: &str) -> bool {
     matches!(name, "some" | "none" | "ok" | "err")
 }
@@ -3214,10 +3212,6 @@ fn contains_generic_type(ty: &Type) -> bool {
         } => params.iter().any(contains_generic_type) || contains_generic_type(return_type),
         _ => false,
     }
-}
-
-fn is_std_json_from_json_name(name: &str) -> bool {
-    name == "$import$std$json$nox$from_json" || name == "__nox_std_json_from_json"
 }
 
 fn enum_patterns_cover_schema<'a>(

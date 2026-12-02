@@ -251,14 +251,19 @@ code so tools and tests can disambiguate causes. The codes are:
   limit has been reached.
 - `process_run.spawn-failed` — the OS rejected the spawn (command not found,
   permission denied, missing executable bit, etc.).
-- `process_run.timeout` — child exceeded `timeout_ms`; it was killed.
+- `process_run.timeout` — the positive `timeout_ms` deadline elapsed during I/O
+  or while waiting for the child. A still-running direct child is killed and reaped.
 - `process_run.output-cap-stdout` / `process_run.output-cap-stderr` — output
-  exceeded the 4 MiB cap; child was killed.
+  exceeded the 4 MiB per-stream cap.
 - `process_run.stdin-write-failed` — writing `stdin` to the child pipe failed.
+- `process_run.output-read-failed` — reading stdout or stderr failed.
 - `process_run.wait-failed` — the OS reported an error while waiting on the child.
+- `process_run.unsupported-platform` — bounded process I/O is available on Unix;
+  on other platforms no child is started.
 
 The portion after the colon is the human-readable detail; consumers should
-split on `: ` once to separate code from message.
+split on `: ` once to separate code from message. The helpers manage the direct
+child, not a process group that the child creates.
 
 `std/time.nox` gains duration converters (`from_seconds` / `from_minutes` /
 `from_hours` to milliseconds, and `to_seconds` / `to_minutes` / `to_hours` back),

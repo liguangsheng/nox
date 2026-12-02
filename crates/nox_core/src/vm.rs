@@ -22,6 +22,7 @@ pub(crate) struct Env(Rc<RefCell<EnvData>>);
 pub(crate) struct EnvData {
     values: HashMap<String, Value>,
     parent: Option<Env>,
+    retained: bool,
 }
 
 impl Env {
@@ -29,6 +30,7 @@ impl Env {
         Self(Rc::new(RefCell::new(EnvData {
             values: HashMap::new(),
             parent: None,
+            retained: false,
         })))
     }
 
@@ -36,11 +38,28 @@ impl Env {
         Self(Rc::new(RefCell::new(EnvData {
             values: HashMap::new(),
             parent: Some(parent),
+            retained: false,
         })))
     }
 
     fn downgrade(&self) -> std::rc::Weak<RefCell<EnvData>> {
         Rc::downgrade(&self.0)
+    }
+
+    fn retain_capture(&self, scopes: &RefCell<Vec<Env>>) {
+        let mut env = self.0.borrow_mut();
+        if env.parent.is_some() && !env.retained {
+            env.retained = true;
+            scopes.borrow_mut().push(self.clone());
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> HashMap<String, Value> {
+        self.0.borrow().values.clone()
+    }
+
+    pub(crate) fn restore(&self, values: HashMap<String, Value>) {
+        self.0.borrow_mut().values = values;
     }
 
     fn parent(&self) -> Option<Self> {
@@ -96,10 +115,12 @@ impl Drop for CallGuard {
 #[derive(Clone)]
 pub(crate) struct Vm<'a> {
     env: Env,
+    captures: Rc<RefCell<Vec<Env>>>,
     sources: &'a crate::SourceMap,
     instruction_budget: Rc<RefCell<Option<usize>>>,
     heap: Rc<RefCell<GcHeap>>,
     profile: Option<Rc<RefCell<ProfileReport>>>,
+    keep_profile_sources: bool,
     call_depth: Rc<RefCell<usize>>,
     max_call_depth: Option<usize>,
     max_string_length: Option<usize>,
@@ -117,10 +138,12 @@ impl<'a> Vm<'a> {
     ) -> Self {
         Self {
             env,
+            captures: Rc::default(),
             sources,
             instruction_budget: Rc::new(RefCell::new(instruction_budget)),
             heap,
             profile: None,
+            keep_profile_sources: false,
             call_depth: Rc::new(RefCell::new(0)),
             max_call_depth: None,
             max_string_length: None,
@@ -130,8 +153,17 @@ impl<'a> Vm<'a> {
         }
     }
 
-    pub(crate) fn set_profile(&mut self, profile: Option<Rc<RefCell<ProfileReport>>>) {
+    pub(crate) fn set_profile(
+        &mut self,
+        profile: Option<Rc<RefCell<ProfileReport>>>,
+        keep_sources: bool,
+    ) {
         self.profile = profile;
+        self.keep_profile_sources = keep_sources;
+    }
+
+    pub(crate) fn set_captures(&mut self, captures: Rc<RefCell<Vec<Env>>>) {
+        self.captures = captures;
     }
 
     pub(crate) fn set_max_call_depth(&mut self, max: Option<usize>) {
@@ -185,6 +217,11 @@ impl<'a> Vm<'a> {
     }
 
     fn track_heap_value(&self, value: &Value, span: Span) -> Result<(), Diagnostic> {
+        match value {
+            Value::String(value) => self.check_string_len(value.len(), span)?,
+            Value::Array(value) => self.check_array_len(value.len(), span)?,
+            _ => {}
+        }
         let mut heap = self.heap.borrow_mut();
         heap.track_value(value);
         if let Some(max) = self.max_heap_objects {
@@ -198,6 +235,38 @@ impl<'a> Vm<'a> {
             }
         }
         Ok(())
+    }
+
+    fn check_string_len(&self, size: usize, span: Span) -> Result<(), Diagnostic> {
+        check_len(
+            size,
+            self.max_string_length,
+            "string length",
+            "bytes",
+            "runtime.string-length-cap",
+            span,
+        )
+    }
+
+    fn check_array_len(&self, size: usize, span: Span) -> Result<(), Diagnostic> {
+        check_len(
+            size,
+            self.max_array_length,
+            "array length",
+            "elements",
+            "runtime.array-length-cap",
+            span,
+        )
+    }
+
+    fn alloc_string(&self, value: &str, span: Span) -> Result<Value, Diagnostic> {
+        self.check_string_len(value.len(), span)?;
+        Ok(Value::String(self.heap.borrow_mut().alloc_string(value)))
+    }
+
+    fn alloc_array(&self, ty: Type, elements: Vec<Value>) -> Value {
+        let array = Array::new_with_cap(ty, elements, self.max_array_length);
+        Value::Array(self.heap.borrow_mut().alloc_array(array))
     }
 
     fn decode_json_value(
@@ -249,7 +318,7 @@ impl<'a> Vm<'a> {
                 ))),
             },
             Type::Str => match value {
-                JsonValue::String(value) => Ok(Value::string(value.clone())),
+                JsonValue::String(value) => self.alloc_string(value, span),
                 other => Err(err(format!(
                     "{}expected string, got {}",
                     decode_path_prefix(path),
@@ -265,6 +334,7 @@ impl<'a> Vm<'a> {
                         json_kind_name(value)
                     )));
                 };
+                self.check_array_len(items.len(), span)?;
                 let mut elements = Vec::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
                     elements.push(self.decode_json_value(
@@ -275,13 +345,7 @@ impl<'a> Vm<'a> {
                         span,
                     )?);
                 }
-                let array = Array::new_with_cap(
-                    element_type.as_ref().clone(),
-                    elements,
-                    self.max_array_length,
-                );
-                let array = self.heap.borrow_mut().alloc_array(array);
-                Ok(Value::Array(array))
+                Ok(self.alloc_array(element_type.as_ref().clone(), elements))
             }
             Type::Map(value_type) => {
                 let JsonValue::Object(entries) = value else {
@@ -490,7 +554,7 @@ impl<'a> Vm<'a> {
         if let Some(profile) = &self.profile {
             profile
                 .borrow_mut()
-                .record_statement(self.sources.local_span(span));
+                .record_statement(self.profile_span(span));
         }
     }
 
@@ -498,7 +562,7 @@ impl<'a> Vm<'a> {
         if let Some(profile) = &self.profile {
             profile
                 .borrow_mut()
-                .record_branch(self.sources.local_span(span), condition_value);
+                .record_branch(self.profile_span(span), condition_value);
         }
     }
 
@@ -514,10 +578,18 @@ impl<'a> Vm<'a> {
             profile.borrow_mut().record_host_callback(
                 name,
                 phase,
-                self.sources.local_span(span),
+                self.profile_span(span),
                 elapsed,
                 status,
             );
+        }
+    }
+
+    fn profile_span(&self, span: Span) -> Span {
+        if self.keep_profile_sources {
+            span
+        } else {
+            self.sources.local_span(span)
         }
     }
 
@@ -537,9 +609,7 @@ impl<'a> Vm<'a> {
             match instruction {
                 Instruction::Constant { value, span } => {
                     let value = match value {
-                        Value::String(value) => {
-                            Value::String(self.heap.borrow_mut().alloc_string(value.as_ref()))
-                        }
+                        Value::String(value) => self.alloc_string(value.as_ref(), *span)?,
                         _ => value.clone(),
                     };
                     self.track_heap_value(&value, *span)?;
@@ -581,6 +651,7 @@ impl<'a> Vm<'a> {
                     span,
                     ..
                 } => {
+                    env.retain_capture(&self.captures);
                     let function = Function {
                         name: name.clone(),
                         is_async: *is_async,
@@ -610,28 +681,12 @@ impl<'a> Vm<'a> {
                     let left = stack.pop().ok_or_else(|| {
                         Diagnostic::new("internal bytecode stack underflow", *span)
                     })?;
-                    let value = eval_binary(*span, left, *op, right)?;
-                    if let Value::String(s) = &value {
-                        if let Some(cap) = self.max_string_length {
-                            if s.as_ref().len() > cap {
-                                return Err(Diagnostic::new(
-                                    format!(
-                                        "string length {} exceeds configured cap of {} bytes",
-                                        s.as_ref().len(),
-                                        cap
-                                    ),
-                                    *span,
-                                )
-                                .with_code("runtime.string-length-cap"));
-                            }
-                        }
+                    if let (BinaryOp::Add, Value::String(left), Value::String(right)) =
+                        (op, &left, &right)
+                    {
+                        self.check_string_len(left.len().saturating_add(right.len()), *span)?;
                     }
-                    let value = match value {
-                        Value::String(value) => {
-                            Value::String(self.heap.borrow_mut().alloc_string(value.as_ref()))
-                        }
-                        _ => value,
-                    };
+                    let value = eval_binary(*span, left, *op, right)?;
                     self.track_heap_value(&value, *span)?;
                     stack.push(value);
                 }
@@ -651,17 +706,32 @@ impl<'a> Vm<'a> {
                     for part in parts {
                         match part {
                             StringInterpolationInstructionPart::Text(text) => {
+                                self.check_string_len(
+                                    output.len().saturating_add(text.len()),
+                                    *span,
+                                )?;
                                 output.push_str(text);
                             }
                             StringInterpolationInstructionPart::Expression => {
                                 let value = values.next().ok_or_else(|| {
                                     Diagnostic::new("internal bytecode stack underflow", *span)
                                 })?;
-                                output.push_str(&value.to_string());
+                                let rendered;
+                                let text = if let Value::String(value) = &value {
+                                    value.as_ref()
+                                } else {
+                                    rendered = value.to_string();
+                                    &rendered
+                                };
+                                self.check_string_len(
+                                    output.len().saturating_add(text.len()),
+                                    *span,
+                                )?;
+                                output.push_str(text);
                             }
                         }
                     }
-                    let value = Value::String(self.heap.borrow_mut().alloc_string(&output));
+                    let value = Value::string(output);
                     self.track_heap_value(&value, *span)?;
                     stack.push(value);
                 }
@@ -802,6 +872,7 @@ impl<'a> Vm<'a> {
                         match self.decode_json_value(json.as_ref(), target_type, schema, "", *span)
                         {
                             Ok(decoded) => Value::ok(target_type.clone(), Type::Str, decoded),
+                            Err(error) if error.code.starts_with("runtime.") => return Err(error),
                             Err(error) => Value::err(
                                 target_type.clone(),
                                 Type::Str,
@@ -826,6 +897,10 @@ impl<'a> Vm<'a> {
                     for (kind, value) in layout.iter().zip(raw_elements) {
                         match (kind, value) {
                             (ArrayInstructionElement::Spread, Value::Array(array)) => {
+                                self.check_array_len(
+                                    elements.len().saturating_add(array.len()),
+                                    *span,
+                                )?;
                                 array.with_elements(|values| {
                                     elements.extend(values.iter().cloned());
                                 });
@@ -833,26 +908,13 @@ impl<'a> Vm<'a> {
                             (ArrayInstructionElement::Spread, _) => {
                                 return Err(Diagnostic::new("array spread expects array", *span));
                             }
-                            (ArrayInstructionElement::Expr, value) => elements.push(value),
+                            (ArrayInstructionElement::Expr, value) => {
+                                self.check_array_len(elements.len().saturating_add(1), *span)?;
+                                elements.push(value);
+                            }
                         }
                     }
-                    if let Some(cap) = self.max_array_length {
-                        if elements.len() > cap {
-                            return Err(Diagnostic::new(
-                                format!(
-                                    "array length {} exceeds configured cap of {} elements",
-                                    elements.len(),
-                                    cap
-                                ),
-                                *span,
-                            )
-                            .with_code("runtime.array-length-cap"));
-                        }
-                    }
-                    let array =
-                        Array::new_with_cap(element_type.clone(), elements, self.max_array_length);
-                    let array = self.heap.borrow_mut().alloc_array(array);
-                    let value = Value::Array(array);
+                    let value = self.alloc_array(element_type.clone(), elements);
                     self.track_heap_value(&value, *span)?;
                     stack.push(value);
                     self.record_operation("array_literal", profile_start);
@@ -1196,15 +1258,14 @@ impl<'a> Vm<'a> {
                     let Value::Map(map) = map else {
                         return Err(Diagnostic::new("expected map", *span));
                     };
-                    let mut heap = self.heap.borrow_mut();
-                    let keys: Vec<Value> = map
-                        .keys()
-                        .into_iter()
-                        .map(|key| Value::String(heap.alloc_string(&key)))
-                        .collect();
-                    let array = heap.alloc_array(Array::new(Type::Str, keys));
-                    drop(heap);
-                    let value = Value::Array(array);
+                    self.check_array_len(map.len(), *span)?;
+                    let keys = map.with_entries(|entries| {
+                        entries
+                            .keys()
+                            .map(|key| self.alloc_string(key, *span))
+                            .collect::<Result<Vec<_>, _>>()
+                    })?;
+                    let value = self.alloc_array(Type::Str, keys);
                     self.track_heap_value(&value, *span)?;
                     stack.push(value);
                     self.record_operation("map_keys", profile_start);
@@ -1217,9 +1278,8 @@ impl<'a> Vm<'a> {
                     let Value::Map(map) = map else {
                         return Err(Diagnostic::new("expected map", *span));
                     };
-                    let array = Array::new(map.value_type().clone(), map.values());
-                    let array = self.heap.borrow_mut().alloc_array(array);
-                    let value = Value::Array(array);
+                    self.check_array_len(map.len(), *span)?;
+                    let value = self.alloc_array(map.value_type().clone(), map.values());
                     self.track_heap_value(&value, *span)?;
                     stack.push(value);
                     self.record_operation("map_values", profile_start);
@@ -1516,6 +1576,24 @@ impl<'a> Vm<'a> {
             }
         }
     }
+}
+
+fn check_len(
+    size: usize,
+    limit: Option<usize>,
+    kind: &str,
+    unit: &str,
+    code: &'static str,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    if let Some(cap) = limit.filter(|cap| size > *cap) {
+        return Err(Diagnostic::new(
+            format!("{kind} {size} exceeds configured cap of {cap} {unit}"),
+            span,
+        )
+        .with_code(code));
+    }
+    Ok(())
 }
 
 fn resolve_trait_method_dispatch<'a>(

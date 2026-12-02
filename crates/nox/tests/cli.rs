@@ -309,6 +309,31 @@ joined();
 }
 
 #[test]
+fn run_without_input_does_not_wait_for_stdin_eof() {
+    let mut child = nox_command()
+        .arg("run")
+        .arg(fixture("examples/hello.nox"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() >= std::time::Duration::from_secs(5) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("run waited for EOF before starting a script that does not read stdin");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    drop(stdin);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"84\n");
+}
+
+#[test]
 fn run_process_stdlib_handles_argv_stdin_stderr_and_exit_code() {
     let dir = std::env::temp_dir().join(format!(
         "nox-cli-process-{}-{}",
@@ -369,12 +394,12 @@ fn repl_evaluates_lines_and_keeps_session_state() {
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(b"let answer: int = 41;\nanswer + 1\n:quit\n")
+        .write_all(b"let answer: int = 41; print(\"once\");\nanswer + 1\n:quit\n")
         .unwrap();
 
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "once\n42\n");
     assert!(output.stderr.is_empty());
 }
 
@@ -7912,6 +7937,50 @@ fn trace_ndjson_emits_diagnostic_event_on_runtime_error() {
     assert!(stdout.contains("\"name\":\"wrapper\""));
     assert!(stdout.contains("\"event\":\"run_finish\""));
     assert!(stdout.contains("\"status\":\"error\""));
+}
+
+#[test]
+fn profile_and_coverage_follow_imports_and_locate_module_spans() {
+    let dir = std::env::temp_dir().join(format!("nox-coverage-import-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("main.nox");
+    fs::write(
+        &entry,
+        "import \"scores.nox\" as scores;\nscores.compute();\n",
+    )
+    .unwrap();
+    let imported = dir.join("scores.nox");
+    fs::write(
+        &imported,
+        "\n\nexport fn compute() -> int {\n    if (true) { return 42; } else { return 0; }\n}\n",
+    )
+    .unwrap();
+
+    for command in ["run", "profile", "coverage"] {
+        let mut cli = nox_command();
+        cli.arg(command);
+        if command != "run" {
+            cli.arg("--json");
+        }
+        let output = cli.arg(&entry).output().unwrap();
+        assert!(output.status.success(), "{command}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        match command {
+            "run" => assert_eq!(stdout, "42\n"),
+            "profile" => assert!(stdout.contains("$compute\""), "{stdout}"),
+            _ => {
+                assert!(stdout.starts_with('{') && stdout.trim_end().ends_with('}'));
+                let branch = stdout.split_once(r#""branches":["#).unwrap().1;
+                let name = json_escape(&imported.to_string_lossy());
+                assert!(
+                    branch.contains(r#""source":{"line":4,"#)
+                        && branch.contains(&format!(r#""file":"{name}""#)),
+                    "{branch}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
