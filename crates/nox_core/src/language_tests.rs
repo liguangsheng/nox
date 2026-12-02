@@ -60,6 +60,55 @@ fn length_caps_cover_literals_interpolation_spread_and_projections() {
 }
 
 #[test]
+fn array_limits_apply_to_nested_host_values_without_copying() {
+    let mut engine = Engine::new();
+    let ty = Type::Array(Box::new(Type::Int));
+    let array = Value::array(Type::Int, vec![Value::Int(1)]);
+    let alias = array.clone();
+    let array_type = ty.clone();
+    engine
+        .register_host_function(
+            HostFunctionBuilder::new("wrapped", Type::Option(Box::new(ty.clone()))),
+            move |_| Ok(Value::some(array_type.clone(), alias.clone())),
+        )
+        .unwrap();
+    let item_type = ty.clone();
+    engine
+        .register_host_function(
+            HostFunctionBuilder::new("oversize", Type::Option(Box::new(ty))),
+            move |_| {
+                Ok(Value::some(
+                    item_type.clone(),
+                    Value::array(Type::Int, vec![Value::Int(0); 3]),
+                ))
+            },
+        )
+        .unwrap();
+
+    engine.eval("oversize();").unwrap();
+    engine.set_max_array_length(Some(2));
+    let value = engine.eval("wrapped();").unwrap();
+    let Value::Option(option) = value else {
+        panic!("expected option")
+    };
+    assert_eq!(option.payload(), Some(&array));
+    let Value::Array(array) = array else {
+        unreachable!()
+    };
+    assert_eq!(array.try_push(Value::Int(2)), Ok(()));
+    assert_eq!(array.try_push(Value::Int(3)), Err(2));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| array.push(Value::Int(3))))
+            .is_err()
+    );
+    assert_eq!(array.snapshot(), [Value::Int(1), Value::Int(2)]);
+    assert_eq!(
+        engine.eval("oversize();").unwrap_err().code,
+        "runtime.array-length-cap"
+    );
+}
+
+#[test]
 fn parses_and_runs_variables_arithmetic_and_assignment() {
     let mut engine = Engine::new();
     let value = engine

@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
     rc::{Rc, Weak},
@@ -2524,7 +2524,7 @@ impl EnumValue {
 pub struct Array {
     element_type: Type,
     elements: RefCell<Vec<Value>>,
-    max_length: Option<usize>,
+    max_length: Cell<Option<usize>>,
 }
 
 impl Array {
@@ -2540,7 +2540,7 @@ impl Array {
         Self {
             element_type,
             elements: RefCell::new(elements),
-            max_length,
+            max_length: Cell::new(max_length),
         }
     }
 
@@ -2568,13 +2568,17 @@ impl Array {
         self.snapshot()
     }
 
+    /// Panics if the array has reached its length limit. Use `try_push` to
+    /// handle the limit without a panic.
+    #[track_caller]
     pub fn push(&self, value: Value) {
-        self.elements.borrow_mut().push(value);
+        self.try_push(value).expect("array length limit exceeded");
     }
 
+    /// Append an element, or return the configured limit without changing the array.
     pub fn try_push(&self, value: Value) -> Result<(), usize> {
         let mut elements = self.elements.borrow_mut();
-        if let Some(max) = self.max_length {
+        if let Some(max) = self.max_length.get() {
             if elements.len() >= max {
                 return Err(max);
             }

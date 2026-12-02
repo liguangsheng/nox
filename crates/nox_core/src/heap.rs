@@ -73,63 +73,92 @@ impl GcHeap {
         record
     }
 
-    pub(crate) fn track_value(&mut self, value: &Value) {
+    pub(crate) fn track_value(
+        &mut self,
+        value: &Value,
+        array_limit: Option<usize>,
+    ) -> Result<(), (usize, usize)> {
         self.collect();
-        self.track_value_inner(value);
+        let mut restrict = Vec::new();
+        self.track_value_inner(value, array_limit, &mut restrict)?;
+        // Reject an oversized graph before tightening any of its shared arrays.
+        for array in restrict {
+            array.max_length.set(array_limit);
+        }
+        Ok(())
     }
 
-    fn track_value_inner(&mut self, value: &Value) {
+    fn track_value_inner(
+        &mut self,
+        value: &Value,
+        array_limit: Option<usize>,
+        restrict: &mut Vec<Rc<Array>>,
+    ) -> Result<(), (usize, usize)> {
         match value {
             Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => {}
             Value::String(value) => track_rc(&mut self.strings, value),
             Value::Json(value) => track_rc(&mut self.jsons, value),
             Value::Array(array) => {
                 track_rc(&mut self.arrays, array);
-                for element in array.elements() {
-                    self.track_value_inner(&element);
+                if let Some(max) = array_limit {
+                    let len = array.len();
+                    if len > max {
+                        return Err((len, max));
+                    }
+                    if array.max_length.get().is_none_or(|existing| existing > max) {
+                        restrict.push(array.clone());
+                    }
                 }
+                array.with_elements(|elements| {
+                    elements
+                        .iter()
+                        .try_for_each(|value| self.track_value_inner(value, array_limit, restrict))
+                })?;
             }
             Value::Tuple(tuple) => {
                 track_rc(&mut self.tuples, tuple);
                 for element in tuple.elements() {
-                    self.track_value_inner(element);
+                    self.track_value_inner(element, array_limit, restrict)?;
                 }
             }
             Value::Map(map) => {
                 track_rc(&mut self.maps, map);
-                for value in map.entries().values() {
-                    self.track_value_inner(value);
-                }
+                map.with_entries(|entries| {
+                    entries
+                        .values()
+                        .try_for_each(|value| self.track_value_inner(value, array_limit, restrict))
+                })?;
             }
             Value::Option(option) => {
                 track_rc(&mut self.options, option);
                 if let Some(payload) = option.payload() {
-                    self.track_value_inner(payload);
+                    self.track_value_inner(payload, array_limit, restrict)?;
                 }
             }
             Value::Result(result) => {
                 track_rc(&mut self.results, result);
-                self.track_value_inner(result.payload());
+                self.track_value_inner(result.payload(), array_limit, restrict)?;
             }
             Value::Task(task) => {
                 if let Some(payload) = task.ready_payload() {
-                    self.track_value_inner(payload);
+                    self.track_value_inner(payload, array_limit, restrict)?;
                 }
             }
             Value::Enum(value) => {
                 track_rc(&mut self.enums, value);
                 if let Some(payload) = value.payload() {
-                    self.track_value_inner(payload);
+                    self.track_value_inner(payload, array_limit, restrict)?;
                 }
             }
             Value::Record(record) => {
                 track_rc(&mut self.records, record);
                 for value in record.fields().values() {
-                    self.track_value_inner(value);
+                    self.track_value_inner(value, array_limit, restrict)?;
                 }
             }
             Value::Function(function) => track_rc(&mut self.functions, function),
         }
+        Ok(())
     }
 
     pub(crate) fn collect(&mut self) {

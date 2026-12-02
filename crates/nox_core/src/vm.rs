@@ -217,13 +217,12 @@ impl<'a> Vm<'a> {
     }
 
     fn track_heap_value(&self, value: &Value, span: Span) -> Result<(), Diagnostic> {
-        match value {
-            Value::String(value) => self.check_string_len(value.len(), span)?,
-            Value::Array(value) => self.check_array_len(value.len(), span)?,
-            _ => {}
+        if let Value::String(value) = value {
+            self.check_string_len(value.len(), span)?;
         }
         let mut heap = self.heap.borrow_mut();
-        heap.track_value(value);
+        heap.track_value(value, self.max_array_length)
+            .map_err(|(size, cap)| array_length_error(size, cap, span))?;
         if let Some(max) = self.max_heap_objects {
             let count = heap.object_count();
             if count > max {
@@ -249,14 +248,10 @@ impl<'a> Vm<'a> {
     }
 
     fn check_array_len(&self, size: usize, span: Span) -> Result<(), Diagnostic> {
-        check_len(
-            size,
-            self.max_array_length,
-            "array length",
-            "elements",
-            "runtime.array-length-cap",
-            span,
-        )
+        match self.max_array_length {
+            Some(cap) if size > cap => Err(array_length_error(size, cap, span)),
+            _ => Ok(()),
+        }
     }
 
     fn alloc_string(&self, value: &str, span: Span) -> Result<Value, Diagnostic> {
@@ -1576,6 +1571,14 @@ impl<'a> Vm<'a> {
             }
         }
     }
+}
+
+fn array_length_error(size: usize, cap: usize, span: Span) -> Diagnostic {
+    Diagnostic::new(
+        format!("array length {size} exceeds configured cap of {cap} elements"),
+        span,
+    )
+    .with_code("runtime.array-length-cap")
 }
 
 fn check_len(

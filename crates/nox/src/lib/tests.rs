@@ -831,6 +831,58 @@ fn array_append_respects_engine_array_length_cap() {
 }
 
 #[test]
+fn array_copies_respect_length_cap_when_grown() {
+    let import = r#"import "std/array.nox" as array; let empty: [int] = [];"#;
+    for expression in [
+        "[1]",
+        "array.push_copy(empty, 1)",
+        "array.concat([1], empty)",
+        "array.reverse_copy([1])",
+        "array.sort_copy_int([1])",
+    ] {
+        let source = format!(
+            "{import} let values: [int] = {expression}; array.append(values, 2); len(values);"
+        );
+        let over = format!("{import} let values: [int] = {expression}; array.append(values, 2); array.append(values, 3); len(values);");
+        let mut runtime = Runtime::new();
+        runtime.set_import_base(std::env::temp_dir(), Vec::new());
+        assert_eq!(runtime.eval(&over).unwrap(), Value::Int(3), "{expression}");
+        runtime.engine_mut().set_max_array_length(Some(2));
+        assert_eq!(
+            runtime.eval(&source).unwrap(),
+            Value::Int(2),
+            "{expression}"
+        );
+        assert_eq!(
+            runtime.eval(&over).unwrap_err().code,
+            "runtime.array-length-cap",
+            "{expression}"
+        );
+    }
+    let mut runtime = Runtime::new();
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+    runtime.engine_mut().set_max_array_length(Some(2));
+    for expression in ["[1, 2]", "array.push_copy([1], 2)"] {
+        let probe = format!(
+            "{import} let values: [int] = {expression}; array.append(values, 3); len(values);"
+        );
+        assert_eq!(
+            runtime.eval(&probe).unwrap_err().code,
+            "runtime.array-length-cap",
+            "{expression}"
+        );
+    }
+    for expression in ["array.push_copy([1, 2], 3)", "array.concat([1, 2], [3])"] {
+        let source = format!("{import} {expression};");
+        assert_eq!(
+            runtime.eval(&source).unwrap_err().code,
+            "runtime.array-length-cap",
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn map_index_assignment_syntax_inserts_and_updates_entries() {
     let mut runtime = Runtime::new();
     runtime.set_import_base(std::env::temp_dir(), Vec::new());
