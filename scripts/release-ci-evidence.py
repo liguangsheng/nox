@@ -34,6 +34,12 @@ def repository(remote):
     return match[1]
 
 
+def origin_repository():
+    origin = git("remote", "get-url", "origin")
+    origin.check_returncode()
+    return repository(origin.stdout.strip())
+
+
 def run_id(reference, repo):
     prefix = f"https://github.com/{repo}/actions/runs/"
     number = reference[len(prefix):] if reference.lower().startswith(prefix.lower()) else reference
@@ -108,13 +114,13 @@ def main():
             self_test()
         elif sys.argv[1:] == ["--clean-tree"]:
             clean_tree()
+        elif sys.argv[1:] == ["--origin-repository"]:
+            print(origin_repository())
         elif len(sys.argv) == 2:
             clean_tree()
-            origin = git("remote", "get-url", "origin")
-            origin.check_returncode()
             head = git("rev-parse", "--verify", "HEAD")
             head.check_returncode()
-            repo = repository(origin.stdout.strip())
+            repo = origin_repository()
             number = run_id(sys.argv[1], repo)
             result = subprocess.run(
                 ["gh", "api", "--hostname", "github.com", f"repos/{repo}/actions/runs/{number}"],

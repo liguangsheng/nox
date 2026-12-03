@@ -95,6 +95,19 @@ if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
 fi
 
 DIST=${NOX_RELEASE_ASSET_DIR:-${NOX_DIST_DIR:-"/tmp/nox-release-assets-$TAG"}}
+BUILD_RECORD="nox-build-$TAG.json"
+require_absent_release_file "$DIST/$BUILD_RECORD"
+for target do
+    base="$DIST/nox-cli-$TAG-$target"
+    require_absent_release_file "$base.tar.gz"
+    require_absent_release_file "$base.sha256"
+done
+for target in $TARGET_TRIPLES; do
+    base="$DIST/nox-embed-$TAG-$target"
+    require_absent_release_file "$base.tar.gz"
+    require_absent_release_file "$base.sha256"
+done
+
 mkdir -p -- "$DIST"
 DIST=$(CDPATH= cd -- "$DIST" && pwd -P)
 STAGE=$(mktemp -d "$DIST/.nox-release.XXXXXX")
@@ -178,7 +191,9 @@ for TARGET_TRIPLE in $CLI_ONLY_TARGET_TRIPLES; do
 done
 
 set +f
-publish_release_assets "$STAGE" "$DIST"
+build_commit=$(git -C "$WORKTREE" rev-parse --verify HEAD)
+python3 -I -B scripts/release-asset-evidence.py record "$TAG" "$build_commit" "$STAGE"
+publish_release_assets "$STAGE" "$DIST" "$BUILD_RECORD"
 printf 'build-release-assets: ok\n'
 printf 'build-release-assets: outputs in %s\n' "$DIST"
 ls -lh "$DIST"

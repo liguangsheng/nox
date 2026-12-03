@@ -138,7 +138,7 @@ xml.escape_text("<nox>");
 | `std/string.nox` | `lines(value: str) -> [str]` | 无 | n/a |
 | `std/string.nox` | `to_upper(value: str) -> str` | 无 | n/a |
 | `std/string.nox` | `to_lower(value: str) -> str` | 无 | n/a |
-| `std/json.nox` | `parse(value: str) -> result[json, str]` | 无 | n/a |
+| `std/json.nox` | `parse(value: str) -> result[json, str]` | 无 | 键和值支持成对的 UTF-16 转义；孤立的代理项返回 err。JSONL 同样适用 |
 | `std/json.nox` | `stringify(value: json) -> str` | 无 | n/a |
 | `std/json.nox` | `kind(value: json) -> str` | 无 | n/a |
 | `std/json.nox` | `array_len(value: json) -> result[int, str]` | 无 | n/a |
@@ -264,7 +264,7 @@ xml.escape_text("<nox>");
 | `std/dotenv.nox` | `parse(source: str) -> result[map[str, str], str]` | 无 | 解析 KEY=value，支持 `#` 注释、双/单引号、`export` 前缀；非法 key 返回 err |
 | `std/ini.nox` | `parse(source: str) -> result[map[str, map[str, str]], str]` | 无 | 解析简单 INI：`[section]` 分节，key/value 支持 `=` 或 `:`；顶层 key 放在空字符串 section 下；`#` / `;` 为注释 |
 | `std/toml.nox` | `parse(source: str) -> result[json, str]` | 无 | 最小 TOML reader：支持 table、dotted key、字符串、bool、数字和数组，返回 JSON object；datetime / array-of-tables 等完整 TOML 特性返回 err |
-| `std/yaml.nox` | `parse(source: str) -> result[json, str]` | 无 | 实验性最小 YAML reader：支持单文档、缩进 mapping、标量 sequence、inline array、引号字符串、bool、有限数字、null 和注释；anchor / alias / tag / flow mapping / 多文档 / block scalar / schema coercion 暂不支持 |
+| `std/yaml.nox` | `parse(source: str) -> result[json, str]` | 无 | 实验性最小 YAML reader：支持单文档、缩进 mapping、标量 sequence、inline array、引号字符串、bool、有限数字、null 和注释。十进制整数超出 `i64` 时返回 err；anchor / alias / tag / flow mapping / 多文档 / block scalar / schema coercion 暂不支持 |
 | `std/xml.nox` | `validate_name(name: str) -> result[str, str]` / `escape_text(value: str) -> str` / `escape_attr(value: str) -> str` / `unescape_text(value: str) -> str` / `comment(value: str) -> result[str, str]` / `text_element(name: str, value: str) -> result[str, str]` / `attr(name: str, value: str) -> result[str, str]` / `attrs(values: map[str, str]) -> result[str, str]` / `qname(prefix: str, local: str) -> result[str, str]` / `xmlns(prefix: str, uri: str) -> result[str, str]` / `xmlns_default(uri: str) -> result[str, str]` / `empty_element(name: str, attrs: map[str, str]) -> result[str, str]` / `text_element_attrs(name: str, attrs: map[str, str], value: str) -> result[str, str]` / `empty_element_ns(prefix: str, local: str, attrs: map[str, str]) -> result[str, str]` / `text_element_ns(prefix: str, local: str, attrs: map[str, str], value: str) -> result[str, str]` | 无 | 实验性纯计算 XML 文本生成 helper；会校验元素/属性名和 namespace prefix/local name、转义文本，并拒绝包含 `--` 或以 `-` 结尾的 comment 内容；不解析 XML 文档、不做 namespace scope/schema 校验、不提供 streaming |
 | `std/bytes.nox` | `encode_utf8(text: str) -> [int]` / `decode_utf8(values: [int]) -> result[str, str]` | 无 | 用 `[int]` 表示字节数组（0..255）；非 UTF-8 返回 err |
 | `std/bytes.nox` | `len(values: [int]) -> int` / `get(values: [int], index: int) -> result[int, str]` | 无 | helper 形式的长度与索引；越界索引返回 err |

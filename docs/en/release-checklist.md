@@ -28,7 +28,15 @@ Strict `release-audit.sh` and `release-cutover-check.sh` require an authenticate
 `gh` with Actions read access. Set `NOX_RELEASE_CI_EVIDENCE` to a run ID or a run
 URL for `origin`. The run must report success for `.github/workflows/ci.yml` on
 the release commit; tracked changes in the index or working tree also block the
-check. `release-cutover-status.sh` is an offline precheck, not proof of CI success.
+check. `release-cutover-check.sh` also verifies the local assets and build record.
+`release-cutover-status.sh` is an offline precheck, not proof of CI success.
+
+After upload, run `NOX_RELEASE_CI_EVIDENCE=<run> NOX_RELEASE_ASSET_DIR=<dir>
+scripts/release-audit.sh --published` (as one command). This mode requires
+`gh` access to the Release and Git tag. It verifies that the remote tag resolves
+to the audited commit and that each required archive and sidecar has the digest
+recorded by the builder. A missing asset or unavailable digest fails the check.
+The default audit mode does not verify published assets.
 
 ## Current Checkpoint State
 
@@ -60,10 +68,12 @@ SDK on macOS or Windows, and does not replace target-specific C ABI smoke before
 a full SDK target is promised.
 
 To produce both tarballs and their `.sha256` sidecars in one step, run `scripts/build-release-assets.sh` after the release tag is pushed; it builds the release in an isolated git worktree on the tag and writes four files per full SDK target to `/tmp/nox-release-assets-<tag>/` ready for GitHub Release upload. Before that build, run `scripts/release-toolchain-status.sh` to confirm the local Rust targets required by the release asset manifest, especially the CLI-only `x86_64-unknown-linux-musl` target. Set `NOX_RELEASE_TAG=<tag>` when not passing the tag as an argument. Set `NOX_RELEASE_ASSET_DIR=/tmp/nox-release-assets-<tag>` when using a non-default output directory, and pass the same value to `scripts/release-upload-plan.sh` to print the exact `gh release upload <tag> <files...>` command after inspecting the assets. Run `scripts/release-asset-smoke.sh` against the same asset directory before upload, and again against downloaded GitHub Release assets if the release is repaired or mirrored. The smoke verifies each `.sha256`, extracts each tarball, runs host-compatible CLI assets against `examples/hello.nox`, and compiles the host-compatible embed C ABI package. By default `build-release-assets.sh` builds the current Rust host triple. Set `TARGET_TRIPLES="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu ..."` only after the target toolchains and C ABI smoke coverage are available. Set `CLI_ONLY_TARGET_TRIPLES="x86_64-unknown-linux-musl"` to additionally produce CLI-only assets for CI-smoked targets whose embedding SDK is not committed yet. Use `TARGET_TRIPLES=""` when intentionally producing only CLI-only assets for a verification run. This is a required release step — releases without binary assets force downstream users to build from source.
-The builder publishes files only after all requested targets finish. It leaves
-existing files untouched; if a filename already exists, use a fresh output
-directory. Each `.sha256` must contain exactly one record for its matching
-`.tar.gz` basename.
+The builder checks for filename conflicts before compiling and publishes files
+only after all requested targets finish. It never overwrites existing files;
+if a planned filename already exists, use a fresh output directory. Each
+`.sha256` must contain exactly one record for its matching
+`.tar.gz` basename. Keep the generated `nox-build-<tag>.json` in the same directory
+for the final check. It records the build commit and file digests; do not upload it.
 
 `scripts/release-asset-manifest.sh --json` prints the same required assets with
 machine-readable `kind`, `target`, `commitment`, and `c_abi_smoke_required`

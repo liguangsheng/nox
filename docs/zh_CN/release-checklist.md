@@ -46,7 +46,7 @@ scripts/release-gate.sh
 `release gate: <name>` 标出当前 gate；失败时 shell 会停在对应 gate，便于把最后一个
 gate 名称和错误输出粘贴到 release PR 或 tag message。
 
-production release 终验还要运行：
+正式发布前先核对版本和 CI 证据：
 
 ```sh
 NOX_RELEASE_CI_EVIDENCE=<CI run URL or id> scripts/release-audit.sh
@@ -59,8 +59,8 @@ Actions，要求 CI 记录来自 `origin` 对应仓库的 `.github/workflows/ci.
 暂存改动、缺少证据或无法访问 GitHub 均阻断发布。`release-cutover-status.sh` 只做离线预检，不核验远端记录。
 
 本地 `scripts/release-gate.sh` 会用 `NOX_RELEASE_AUDIT_EXPECT_BLOCKED=1` 跑一次 blocker smoke，确认
-checkpoint 状态下的缺失证据会被脚本识别出来。正式 production release 终验必须使用上面的命令，不得设置
-`NOX_RELEASE_AUDIT_EXPECT_BLOCKED`。
+checkpoint 状态下的缺失证据会被脚本识别出来。正式检查不得设置
+`NOX_RELEASE_AUDIT_EXPECT_BLOCKED`。不带 `--published` 时，审计结果不代表远端资产已交付。
 
 `scripts/release-gate.sh` 覆盖：
 
@@ -152,13 +152,16 @@ Benchmark smoke 只要求 case 成功和 tab-separated 输出格式稳定；数�
        - `nox-embed-vX.Y.Z-<target-triple>.tar.gz`（`lib/libnox_core.so` + `include/nox_core.h` + embed C 示例 + 项目 README/CHANGELOG）
        - `nox-embed-vX.Y.Z-<target-triple>.sha256`
 
-       全部目标构建并打包成功后才交付制品。同名文件已存在时拒绝交付，请换用新的输出目录；
-       不改动已有文件。每个 `.sha256` 只接受一条与对应 `.tar.gz` 文件名匹配的摘要。
+       构建前检查本次目标的制品和构建记录文件名，发现同名就退出，请换用新的输出目录。
+       全部目标打包成功后才交付，仍不覆盖已有文件。每个 `.sha256` 只接受一条与对应 `.tar.gz`
+       文件名匹配的摘要。
 
        Inspect 内容后先运行 `NOX_RELEASE_ASSET_DIR=/tmp/nox-release-assets-vX.Y.Z scripts/release-upload-plan.sh`
        生成 `gh release upload` 命令，再人工执行输出的命令上传。每个 tarball 必须有对应
-       `.sha256` 与之一并上传。上传前还必须用同一个 `NOX_RELEASE_ASSET_DIR` 跑
-       `scripts/release-asset-smoke.sh`；如果 release 资产后续被修复、镜像或重新下载，也对下载后的
+       `.sha256` 与之一并上传。上传前用同一个 `NOX_RELEASE_ASSET_DIR` 跑
+       `scripts/release-asset-smoke.sh` 和 `scripts/release-cutover-check.sh`。保留构建器生成的
+       `nox-build-<tag>.json`，不要上传它。它记录实际构建的提交和每个文件的摘要。
+       如果 release 资产后续被修复、镜像或重新下载，也对下载后的
        asset 目录再跑一次。该 smoke 会校验 `.sha256`、解包 tarball、对 host-compatible CLI
        asset 执行 `examples/hello.nox`，并对 host-compatible embed SDK 编译 C ABI smoke。
        当前完整 SDK 仅承诺 `x86_64-unknown-linux-gnu`；其他完整
@@ -180,9 +183,14 @@ Benchmark smoke 只要求 case 成功和 tab-separated 输出格式稳定；数�
        `scripts/release-asset-manifest.sh --json` 会输出同一份必需资产清单，并附带机器可读的
        `kind`、`target`、`commitment` 和 `c_abi_smoke_required` 字段，供 evidence report
        和人工审计使用；默认文本输出仍是 upload / cutover 脚本的兼容输入。
-8. [ ] 发布后用 `NOX_RELEASE_CI_EVIDENCE=<CI run URL> scripts/release-audit.sh` 复跑一次终验，
-       期望输出 `GOAL implementation: ACHIEVED on vX.Y.Z`；同时确认文档中的版本号、命令示例和
-       CHANGELOG 版本节仍匹配。
+8. [ ] 上传后使用同一份构建资产终验：
+
+       ```sh
+       NOX_RELEASE_CI_EVIDENCE=<CI-run> NOX_RELEASE_ASSET_DIR=<dir> scripts/release-audit.sh --published
+       ```
+
+       终验核对 `origin` 仓库的远端 tag 提交、归档和摘要文件。缺件、摘要不同或无法取得远端证据
+       均不通过。预期输出 `GOAL implementation: ACHIEVED on vX.Y.Z`；同时核对文档版本与 CHANGELOG。
 
 ## crates.io 发布预检
 

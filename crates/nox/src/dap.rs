@@ -1,7 +1,7 @@
 use std::{
     io::{self, BufReader, Write},
     sync::mpsc::{self, RecvTimeoutError, SyncSender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nox_core::JsonValue;
@@ -13,6 +13,8 @@ use crate::{
 
 mod process;
 use process::{spawn_worker, Message, Run};
+
+const STOP_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 pub fn run_stdio() -> io::Result<()> {
     let (sender, messages) = mpsc::sync_channel(16);
@@ -33,8 +35,12 @@ pub fn run_stdio() -> io::Result<()> {
     let mut output = io::stdout().lock();
     let mut session = Session::default();
     loop {
-        let message = if session.finish_if_drained(&mut output)? {
-            match messages.recv_timeout(Duration::from_millis(10)) {
+        let timeout = session.finish_if_ready(&mut output)?;
+        if session.disconnect && session.run.is_none() {
+            break;
+        }
+        let message = if let Some(timeout) = timeout {
+            match messages.recv_timeout(timeout) {
                 Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -44,8 +50,13 @@ pub fn run_stdio() -> io::Result<()> {
             message
         };
         let message = match message {
+            Message::Request(_) if session.disconnect => continue,
             Message::Request(result) => match result? {
                 Some(message) => message,
+                None if session.stopped.is_some() => {
+                    session.disconnect = true;
+                    continue;
+                }
                 None => break,
             },
             Message::Output(id, category, text) => {
@@ -138,16 +149,8 @@ pub fn run_stdio() -> io::Result<()> {
                 }
             }
             "threads" => respond(&mut session, true, r#", "body":{"threads":[]}"#)?,
-            "terminate" | "disconnect" => match session.stop() {
-                Ok(code) => {
-                    respond(&mut session, true, "")?;
-                    if let Some(code) = code {
-                        session.exited(&mut output, code)?;
-                    }
-                    if command == "disconnect" {
-                        break;
-                    }
-                }
+            "terminate" | "disconnect" => match session.stop(command == "disconnect") {
+                Ok(()) => respond(&mut session, true, "")?,
                 Err(error) => respond(
                     &mut session,
                     false,
@@ -169,6 +172,13 @@ struct Session {
     seq: u64,
     program: Option<String>,
     run: Option<Run>,
+    stopped: Option<Stopped>,
+    disconnect: bool,
+}
+
+struct Stopped {
+    code: i32,
+    deadline: Instant,
 }
 
 impl Session {
@@ -213,24 +223,44 @@ impl Session {
         Ok(())
     }
 
-    // Both readers delivered their final frames; the child may still be closing.
-    fn finish_if_drained(&mut self, output: &mut impl Write) -> io::Result<bool> {
-        let Some(run) = self.run.as_mut().filter(|run| run.is_drained()) else {
-            return Ok(false);
+    fn finish_if_ready(&mut self, output: &mut impl Write) -> io::Result<Option<Duration>> {
+        let Some(run) = self.run.as_mut() else {
+            return Ok(None);
         };
-        if let Some(code) = run.try_finish()? {
-            self.run = None;
-            self.exited(output, code)?;
-            return Ok(false);
-        }
-        Ok(true)
+        let code = if let Some(stopped) = &self.stopped {
+            let remaining = stopped.deadline.saturating_duration_since(Instant::now());
+            if !run.is_drained() && !remaining.is_zero() {
+                return Ok(Some(remaining));
+            }
+            stopped.code
+        } else if run.is_drained() {
+            let Some(code) = run.try_finish()? else {
+                return Ok(Some(Duration::from_millis(10)));
+            };
+            code
+        } else {
+            return Ok(None);
+        };
+        self.run = None;
+        self.stopped = None;
+        self.exited(output, code)?;
+        Ok(None)
     }
 
-    fn stop(&mut self) -> io::Result<Option<i32>> {
+    fn stop(&mut self, disconnect: bool) -> io::Result<()> {
         self.program = None;
-        let code = self.run.as_mut().map(Run::stop).transpose()?;
-        self.run = None;
-        Ok(code)
+        if self.stopped.is_none() {
+            if let Some(run) = &mut self.run {
+                let code = run.stop()?;
+                // Keep the run ID valid while the readers finish forwarding output.
+                self.stopped = Some(Stopped {
+                    code,
+                    deadline: Instant::now() + STOP_DRAIN_TIMEOUT,
+                });
+            }
+        }
+        self.disconnect |= disconnect;
+        Ok(())
     }
 
     fn exited(&mut self, output: &mut impl Write, exit_code: i32) -> io::Result<()> {

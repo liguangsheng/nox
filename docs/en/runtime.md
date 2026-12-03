@@ -144,7 +144,8 @@ str, json], str]`. Each returns `result.err` when the value's JSON kind does not
 match (e.g. `expected JSON number, got string`). `as_int` and `from_json` into
 `int` accept only whole numbers in the signed 64-bit range. `parse` preserves
 decimal digits, and `to_json` writes an `int` without rounding. Converting to
-`float` may round.
+`float` may round. JSON and JSONL accept paired UTF-16 escapes in keys and
+strings and reject unpaired surrogates.
 
 `decode_record3<T>(value, path, field1, kind1, field2, kind2, field3, kind3,
 build)` validates three path-aware fields
@@ -312,7 +313,8 @@ features outside that subset, including datetime values and arrays of tables.
 mappings, scalar sequences, inline arrays, quoted strings, booleans, finite
 numbers, null values, and comments. Anchors, aliases, tags, flow mappings,
 multi-document streams, block scalars, and schema-specific YAML coercions remain
-unsupported and return `result.err` for malformed structure.
+unsupported. Malformed structure or a decimal integer outside the signed 64-bit
+range returns `result.err`.
 
 `std/xml.nox` is pure computation for safe XML text generation. It exposes
 `validate_name(name) -> result[str, str]`, `escape_text(value) -> str`,

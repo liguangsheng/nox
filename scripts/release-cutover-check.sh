@@ -88,4 +88,6 @@ done <<EOF
 $assets
 EOF
 
-printf 'release cutover check: ok\n'
+python3 -I -B scripts/release-asset-evidence.py local "$TAG" "$head_commit" "$DIST"
+
+printf 'release cutover check: ok (local assets and build record)\n'

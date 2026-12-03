@@ -1677,6 +1677,92 @@ fn json_round_trips_control_characters_in_keys_and_values() {
 }
 
 #[test]
+fn json_surrogate_pairs_decode_keys_and_values() {
+    let escaped = r#"{"\uD83d\uDE80":"\uD800\uDC00\uDBFF\uDfff"}"#;
+    let literal = "{\"\u{1f680}\":\"\u{10000}\u{10ffff}\"}";
+    let value = JsonParser::new(escaped).parse().unwrap();
+    assert_eq!(value, JsonParser::new(literal).parse().unwrap());
+    assert_eq!(value.to_string(), literal);
+}
+
+#[test]
+fn json_rejects_unpaired_or_malformed_surrogates() {
+    for source in [
+        r#""\uD800""#,
+        r#""\uDC00""#,
+        r#""\uDC00\uD800""#,
+        r#""\uD800\uD800""#,
+        r#""\uD800\u0041""#,
+        r#""\uD800\\uDC00""#,
+        r#""\uD800\uDC"#,
+    ] {
+        let error = JsonParser::new(source).parse().unwrap_err();
+        assert!(error.contains("unicode"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn jsonl_surrogate_pairs_do_not_reject_valid_lines() {
+    let mut runtime = Runtime::new();
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+    let value = runtime
+        .eval(
+            r#"
+            import "std/jsonl.nox" as jsonl;
+            let parsed: result[[json], str] = jsonl.parse_lines("{\"\\uD83D\\uDE80\":true}\n\"\\uD800\\uDC00\"");
+            match (parsed) {
+                ok(values) => { jsonl.format_lines(values); }
+                err(message) => { message; }
+            }
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, Value::string("{\"\u{1f680}\":true}\n\"\u{10000}\""));
+}
+
+#[test]
+fn json_to_json_rejects_a_back_reference_and_runtime_recovers() {
+    let mut runtime = Runtime::new();
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+    let retained = Rc::new(RefCell::new(None));
+    let captured = retained.clone();
+    runtime
+        .engine_mut()
+        .register_host_function(
+            HostFunctionBuilder::new("remember", Type::Null)
+                .param("node", Type::Record("Node".into())),
+            move |args| {
+                captured.replace(Some(args[0].clone()));
+                Ok(Value::Null)
+            },
+        )
+        .unwrap();
+    let result = runtime.eval(
+        r#"
+        import "std/json.nox" as json;
+        record Node { links: map[str, Node], }
+        let links: map[str, Node] = {};
+        let node: Node = Node { links: links };
+        remember(node);
+        links["parent"] = node;
+        json.to_json(node);
+        "#,
+    );
+    let Some(Value::Record(node)) = retained.take() else {
+        panic!("record was not evaluated: {result:?}");
+    };
+    let Value::Map(links) = &node.fields()["links"] else {
+        unreachable!();
+    };
+    assert!(links.delete("parent"));
+    assert!(result
+        .unwrap_err()
+        .message
+        .contains("cannot serialize cyclic value"));
+    assert_eq!(runtime.eval("42;").unwrap(), Value::Int(42));
+}
+
+#[test]
 fn json_to_json_serializes_record_to_object() {
     let mut runtime = Runtime::new();
     runtime.set_import_base(std::env::temp_dir(), Vec::new());
@@ -3640,6 +3726,36 @@ fn yaml_stdlib_parses_minimal_config_to_json() {
             )
             .unwrap();
     assert_eq!(value, Value::string("yaml-ok"));
+}
+
+#[test]
+fn yaml_stdlib_integer_boundaries_are_exact_or_rejected() {
+    let mut runtime = Runtime::new();
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+    for (source, expected) in [
+        (
+            "values: [-9223372036854775808, +9223372036854775807, .5, -2.5e-1, '9223372036854775808']",
+            r#"{"values":[-9223372036854775808,9223372036854775807,0.5,-0.25,"9223372036854775808"]}"#,
+        ),
+        ("values: [1, -9223372036854775809]", "line 1: YAML integer is out of range"),
+        (r"values:\n  - +9223372036854775808", "line 2: YAML integer is out of range"),
+        ("value: 12-3", "line 1: invalid YAML number '12-3'"),
+    ] {
+        let value = runtime
+            .eval(&format!(
+                r#"
+                import "std/yaml.nox" as yaml;
+                import "std/json.nox" as json;
+                let parsed: result[json, str] = yaml.parse("{source}");
+                match (parsed) {{
+                    ok(value) => {{ json.stringify(value); }}
+                    err(message) => {{ message; }}
+                }}
+                "#,
+            ))
+            .unwrap();
+        assert_eq!(value, Value::string(expected), "{source}");
+    }
 }
 
 #[test]

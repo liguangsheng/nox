@@ -570,7 +570,10 @@ fn dap_streams_output_and_reaps_the_running_script_on_stop() {
         fs::write(
             &path,
             format!(
-                r#"print("started"); while (!exists("{}")) {{}}"#,
+                r#"import "std/process.nox" as process;
+                process.print_err("script warning");
+                print("started");
+                while (!exists("{}")) {{}}"#,
                 json_escape(&signal.to_string_lossy())
             ),
         )
@@ -585,14 +588,36 @@ fn dap_streams_output_and_reaps_the_running_script_on_stop() {
         }
         let release = Release(signal);
         client.launch(&path);
-        client.read_until(r#""output":"started\n""#);
+        let stdout = r#""category":"stdout","output":"started\n""#;
+        let before_stderr = client.read_until(r#""category":"stderr","output":"script warning"#);
+        if !before_stderr.iter().any(|frame| frame.contains(stdout)) {
+            client.read_until(stdout);
+        }
         client.send(&format!(r#"{{"seq":7,"command":"{request}"}}"#));
+        if request == "disconnect" {
+            drop(client.child.stdin.take());
+        }
         let stopped = client.read_until(r#""event":"terminated""#);
-        assert_eq!(stopped.len(), 3, "{stopped:?}");
-        assert!(stopped[0].contains(&format!(
-            r#""request_seq":7,"command":"{request}","success":true"#
-        )));
-        assert!(stopped[1].contains(r#""event":"exited","body":{"exitCode":1}"#));
+        let response = format!(r#""request_seq":7,"command":"{request}","success":true"#);
+        let response_index = stopped
+            .iter()
+            .position(|frame| frame.contains(&response))
+            .unwrap();
+        let exit_index = stopped
+            .iter()
+            .position(|frame| frame.contains(r#""event":"exited","body":{"exitCode":1}"#))
+            .unwrap();
+        assert!(
+            response_index < exit_index && exit_index < stopped.len() - 1,
+            "{stopped:?}"
+        );
+        assert_eq!(
+            stopped
+                .iter()
+                .filter(|frame| frame.contains(r#""event":"exited""#))
+                .count(),
+            1
+        );
         if request == "terminate" {
             client.send(r#"{"seq":8,"command":"disconnect"}"#);
             assert_eq!(
@@ -3781,6 +3806,81 @@ fn fmt_write_keeps_inline_closures_in_string_interpolation() {
 }
 
 #[test]
+fn run_prints_a_bounded_representation_of_a_back_reference() {
+    let dir = std::env::temp_dir().join(format!("nox-cycle-output-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tree.nox");
+    fs::write(
+        &path,
+        r#"
+        record Node { links: map[str, Node], }
+        let links: map[str, Node] = {};
+        let node: Node = Node { links: links };
+        links["parent"] = node;
+        node;
+        "#,
+    )
+    .unwrap();
+    let output = nox_command().arg("run").arg(&path).output().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Node {links: {\"parent\": Node {links: <cycle>}}}\n"
+    );
+}
+
+#[test]
+fn fmt_write_and_lsp_preserve_await_postfix_groups() {
+    let source = r#"
+    async fn rows()->[int]{return [21,22];}
+    async fn load(flag:bool)->result[int,str]{
+        if(flag){return ok((await rows())[1]);}
+        return err("missing");
+    }
+    async fn report(flag:bool)->result[int,str]{
+        let value:int=(await load(flag))?;
+        print("${value}");
+        return ok(value);
+    }
+    let yes:task[result[int,str]]=report(true);
+    let no:task[result[int,str]]=report(false);
+    42;
+    "#;
+    let dir = std::env::temp_dir().join(format!("nox-fmt-await-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("main.nox");
+    fs::write(&path, source).unwrap();
+    let run = || nox_command().arg("run").arg(&path).output().unwrap();
+    let before = run();
+    assert!(before.status.success(), "{before:?}");
+    assert_eq!(before.stdout, b"22\n42\n");
+    let lsp = lsp_formatting_response(source);
+    let write = nox_command()
+        .args(["fmt", "--write"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(write.status.success(), "{write:?}");
+    let formatted = fs::read_to_string(&path).unwrap();
+    assert_ne!(formatted, source);
+    assert!(formatted.contains("(await load(flag))?"), "{formatted}");
+    assert!(formatted.contains("(await rows())[1]"), "{formatted}");
+    assert!(
+        lsp.contains(&format!("\"newText\":\"{}\"", json_escape(&formatted))),
+        "{lsp}"
+    );
+    for args in [&["check"][..], &["fmt", "--check"][..]] {
+        let output = nox_command().args(args).arg(&path).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let after = run();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(after.status.success(), "{after:?}");
+    assert_eq!(before.stdout, after.stdout);
+}
+
+#[test]
 fn fmt_round_trips_generic_functions_and_bounds() {
     let dir = std::env::temp_dir().join(format!("nox-cli-fmt-generics-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -4744,9 +4844,7 @@ fn lsp_publishes_lint_warnings_with_severity_2() {
     assert!(stdout.contains("'unused'"));
 }
 
-#[test]
-fn lsp_formatting_returns_full_document_edit() {
-    let source = "/// Value.\nlet value:int=1+2; // sum\nvalue;";
+fn lsp_formatting_response(source: &str) -> String {
     let input = [
         lsp_frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
         lsp_frame(&format!(
@@ -4775,7 +4873,12 @@ fn lsp_formatting_returns_full_document_edit() {
     let output = child.wait_with_output().unwrap();
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn lsp_formatting_returns_full_document_edit() {
+    let stdout = lsp_formatting_response("/// Value.\nlet value:int=1+2; // sum\nvalue;");
     assert!(stdout.contains("\"id\":2"));
     assert!(stdout
         .contains("\"newText\":\"/// Value.\\nlet value: int = 1 + 2; // sum\\n\\nvalue;\\n\""));

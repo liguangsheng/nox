@@ -16,6 +16,7 @@ mod parser;
 mod repl;
 mod source_map;
 mod typecheck;
+mod value_output;
 mod vm;
 
 #[cfg(fuzzing)]
@@ -2089,49 +2090,19 @@ impl fmt::Debug for Value {
             Self::Int(value) => f.debug_tuple("Int").field(value).finish(),
             Self::Float(value) => f.debug_tuple("Float").field(value).finish(),
             Self::String(value) => f.debug_tuple("String").field(value).finish(),
-            Self::Json(value) => f.debug_tuple("Json").field(value).finish(),
-            Self::Array(array) => f
-                .debug_struct("Array")
-                .field("element_type", &array.element_type)
-                .field("elements", &array.elements)
-                .finish(),
-            Self::Tuple(tuple) => f
-                .debug_struct("Tuple")
-                .field("element_types", &tuple.element_types)
-                .field("elements", &tuple.elements)
-                .finish(),
-            Self::Map(map) => f
-                .debug_struct("Map")
-                .field("value_type", &map.value_type)
-                .field("entries", &map.entries)
-                .finish(),
-            Self::Option(option) => f
-                .debug_struct("Option")
-                .field("payload_type", &option.payload_type)
-                .field("payload", &option.payload)
-                .finish(),
-            Self::Result(result) => f
-                .debug_struct("Result")
-                .field("ok_type", &result.ok_type)
-                .field("err_type", &result.err_type)
-                .field("variant", &result.variant)
-                .finish(),
+            Self::Json(_) => write!(f, "Json({self})"),
+            Self::Array(_) => write!(f, "Array({self})"),
+            Self::Tuple(_) => write!(f, "Tuple({self})"),
+            Self::Map(_) => write!(f, "Map({self})"),
+            Self::Option(_) => write!(f, "Option({self})"),
+            Self::Result(_) => write!(f, "Result({self})"),
             Self::Task(task) => f
                 .debug_struct("Task")
                 .field("payload_type", &task.payload_type)
                 .field("value", &task)
                 .finish(),
-            Self::Enum(value) => f
-                .debug_struct("Enum")
-                .field("name", &value.name)
-                .field("variant", &value.variant)
-                .field("payload", &value.payload)
-                .finish(),
-            Self::Record(record) => f
-                .debug_struct("Record")
-                .field("name", &record.name)
-                .field("fields", &record.fields)
-                .finish(),
+            Self::Enum(_) => write!(f, "Enum({self})"),
+            Self::Record(_) => write!(f, "Record({self})"),
             Self::Function(function) => f
                 .debug_tuple("Function")
                 .field(&function.signature_name())
@@ -2248,72 +2219,7 @@ impl Value {
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Null => write!(f, "null"),
-            Self::Bool(value) => write!(f, "{value}"),
-            Self::Int(value) => write!(f, "{value}"),
-            Self::Float(value) => write!(f, "{value}"),
-            Self::String(value) => write!(f, "{value}"),
-            Self::Json(value) => write!(f, "{value}"),
-            Self::Array(array) => {
-                write!(f, "[")?;
-                for (index, value) in array.snapshot().iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{value}")?;
-                }
-                write!(f, "]")
-            }
-            Self::Tuple(tuple) => {
-                write!(f, "(")?;
-                for (index, value) in tuple.elements.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{value}")?;
-                }
-                write!(f, ")")
-            }
-            Self::Map(map) => {
-                write!(f, "{{")?;
-                let snapshot = map.entries();
-                for (index, (key, value)) in snapshot.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "\"{key}\": {value}")?;
-                }
-                write!(f, "}}")
-            }
-            Self::Option(option) => match &option.payload {
-                Some(payload) => write!(f, "some({payload})"),
-                None => write!(f, "none"),
-            },
-            Self::Result(result) => match &result.variant {
-                ResultVariant::Ok(payload) => write!(f, "ok({payload})"),
-                ResultVariant::Err(payload) => write!(f, "err({payload})"),
-            },
-            Self::Task(task) => write!(f, "<task {}>", task.payload_type),
-            Self::Enum(value) => {
-                write!(f, "{}.{}", value.name, value.variant)?;
-                if let Some(payload) = &value.payload {
-                    write!(f, "({payload})")?;
-                }
-                Ok(())
-            }
-            Self::Record(record) => {
-                write!(f, "{} {{", record.name)?;
-                for (index, (key, value)) in record.fields.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{key}: {value}")?;
-                }
-                write!(f, "}}")
-            }
-            Self::Function(function) => write!(f, "<fn {}>", function.name),
-        }
+        value_output::display(self, f)
     }
 }
 
@@ -5328,12 +5234,11 @@ fn expr_precedence(expr: &Expr) -> u8 {
             BinaryOp::Add | BinaryOp::Subtract => 10,
             BinaryOp::Multiply | BinaryOp::Divide => 11,
         },
-        ExprKind::Unary { .. } => 12,
+        ExprKind::Unary { .. } | ExprKind::Await { .. } => 12,
         ExprKind::Call { .. }
         | ExprKind::Index { .. }
         | ExprKind::Field { .. }
-        | ExprKind::Question { .. }
-        | ExprKind::Await { .. } => 13,
+        | ExprKind::Question { .. } => 13,
         ExprKind::Literal(_)
         | ExprKind::StringInterpolation(_)
         | ExprKind::Variable(_)

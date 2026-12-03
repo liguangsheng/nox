@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
     io::Read,
@@ -51,6 +51,7 @@ pub struct Runtime {
     stdin: Rc<RefCell<Option<String>>>,
     stdout: Rc<RefCell<String>>,
     stderr: Rc<RefCell<String>>,
+    live_stderr: Rc<Cell<bool>>,
     capture_stdout: Rc<RefCell<bool>>,
     exit_code: Rc<RefCell<Option<i64>>>,
     task_runtime: Rc<RefCell<TaskRuntime>>,
@@ -782,25 +783,7 @@ fn unknown_async_task_diagnostic(message: &'static str) -> Diagnostic {
 
 impl Runtime {
     pub fn new() -> Self {
-        let mut runtime = Self {
-            engine: Engine::new(),
-            permissions: RuntimePermissions::none(),
-            args: Rc::new(RefCell::new(Vec::new())),
-            stdin: Rc::new(RefCell::new(None)),
-            stdout: Rc::new(RefCell::new(String::new())),
-            stderr: Rc::new(RefCell::new(String::new())),
-            capture_stdout: Rc::new(RefCell::new(false)),
-            exit_code: Rc::new(RefCell::new(None)),
-            task_runtime: Rc::new(RefCell::new(TaskRuntime::default())),
-            mock_clock: Rc::new(RefCell::new(None)),
-            mock_env: Rc::new(RefCell::new(None)),
-            mock_filesystem: Rc::new(RefCell::new(None)),
-            mock_network: Rc::new(RefCell::new(None)),
-            process_run_active: Rc::new(RefCell::new(0)),
-            runtime_trace_events: Rc::new(RefCell::new(None)),
-        };
-        runtime.install_stdlib();
-        runtime
+        Self::with_permissions(RuntimePermissions::none())
     }
 
     pub fn with_permissions(permissions: RuntimePermissions) -> Self {
@@ -811,6 +794,7 @@ impl Runtime {
             stdin: Rc::new(RefCell::new(None)),
             stdout: Rc::new(RefCell::new(String::new())),
             stderr: Rc::new(RefCell::new(String::new())),
+            live_stderr: Rc::new(Cell::new(false)),
             capture_stdout: Rc::new(RefCell::new(false)),
             exit_code: Rc::new(RefCell::new(None)),
             task_runtime: Rc::new(RefCell::new(TaskRuntime::default())),
@@ -859,6 +843,11 @@ impl Runtime {
 
     pub fn take_stdout(&mut self) -> String {
         std::mem::take(&mut *self.stdout.borrow_mut())
+    }
+
+    /// Write `process.print_err` to process stderr during evaluation. Tests still capture it.
+    pub fn set_live_stderr(&mut self, enabled: bool) {
+        self.live_stderr.set(enabled);
     }
 
     pub fn take_stderr(&mut self) -> String {
@@ -1034,6 +1023,7 @@ impl Runtime {
         self.stderr.borrow_mut().clear();
         let previous_capture_stdout = *self.capture_stdout.borrow();
         *self.capture_stdout.borrow_mut() = true;
+        let previous_live_stderr = self.live_stderr.replace(false);
         let result = self.engine.run_tests(&source).map(|mut result| {
             for test in &mut result.tests {
                 if let Some(diagnostic) = test.diagnostic.take() {
@@ -1044,6 +1034,7 @@ impl Runtime {
             result
         });
         *self.capture_stdout.borrow_mut() = previous_capture_stdout;
+        self.live_stderr.set(previous_live_stderr);
         let should_cleanup_tasks = match &result {
             Ok(result) => result.tests.iter().any(|test| !test.passed),
             Err(_) => true,
@@ -4613,8 +4604,12 @@ fn parse_yaml_scalar(input: &str, line_no: usize) -> Result<JsonValue, String> {
         return parse_yaml_inline_array(input, line_no);
     }
     if yaml_number_candidate(input) {
-        if let Ok(value) = input.parse::<i64>() {
-            return Ok(JsonValue::from_i64(value));
+        let digits = input.strip_prefix(['+', '-']).unwrap_or(input);
+        if digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return input
+                .parse::<i64>()
+                .map(JsonValue::from_i64)
+                .map_err(|_| format!("line {line_no}: YAML integer is out of range"));
         }
         let value: f64 = input
             .parse()
@@ -5411,6 +5406,7 @@ impl Runtime {
             .expect("stdlib function registration is static");
 
         let stderr = self.stderr.clone();
+        let live_stderr = self.live_stderr.clone();
         let trace_stderr_events = runtime_trace_events.clone();
         self.engine
             .register_host_function(
@@ -5430,9 +5426,13 @@ impl Runtime {
                                 ),
                             ],
                         );
-                        let mut stderr = stderr.borrow_mut();
-                        stderr.push_str(value.as_ref());
-                        stderr.push('\n');
+                        if live_stderr.get() {
+                            eprintln!("{value}");
+                        } else {
+                            let mut stderr = stderr.borrow_mut();
+                            stderr.push_str(value.as_ref());
+                            stderr.push('\n');
+                        }
                         Ok(Value::Null)
                     }
                     _ => unreachable!("static checker guarantees process.print_err argument type"),
@@ -7336,7 +7336,7 @@ fn register_json_stdlib(engine: &mut Engine) {
                 .type_param("T")
                 .param("value", Type::Generic("T".to_string())),
             |args| match args {
-                [value] => match value_to_json(value) {
+                [value] => match JsonValue::try_from(value) {
                     Ok(json) => Ok(Value::json(json)),
                     Err(message) => Err(Diagnostic::new(message, Span { start: 0, end: 0 })),
                 },
@@ -7559,74 +7559,6 @@ fn register_json_stdlib(engine: &mut Engine) {
             },
         )
         .expect("stdlib function registration is static");
-}
-
-fn value_to_json(value: &Value) -> Result<JsonValue, String> {
-    match value {
-        Value::Null => Ok(JsonValue::Null),
-        Value::Bool(b) => Ok(JsonValue::Bool(*b)),
-        Value::Int(i) => Ok(JsonValue::from_i64(*i)),
-        Value::Float(f) if f.is_finite() => Ok(JsonValue::Number(*f)),
-        Value::Float(_) => Err("JSON number is not finite".into()),
-        Value::String(s) => Ok(JsonValue::String(s.as_ref().to_string())),
-        Value::Json(j) => Ok(j.as_ref().clone()),
-        Value::Array(arr) => {
-            let snap = arr.snapshot();
-            let mut elems = Vec::with_capacity(snap.len());
-            for v in &snap {
-                elems.push(value_to_json(v)?);
-            }
-            Ok(JsonValue::Array(elems))
-        }
-        Value::Tuple(t) => {
-            let elements = t.elements();
-            let mut out = Vec::with_capacity(elements.len());
-            for v in elements {
-                out.push(value_to_json(v)?);
-            }
-            Ok(JsonValue::Array(out))
-        }
-        Value::Map(m) => {
-            let entries = m.entries();
-            let mut obj = BTreeMap::new();
-            for (k, v) in entries {
-                obj.insert(k, value_to_json(&v)?);
-            }
-            Ok(JsonValue::Object(obj))
-        }
-        Value::Record(r) => {
-            let mut obj = BTreeMap::new();
-            for (name, val) in r.fields() {
-                obj.insert(name.clone(), value_to_json(val)?);
-            }
-            Ok(JsonValue::Object(obj))
-        }
-        Value::Option(opt) => match opt.payload() {
-            Some(v) => value_to_json(v),
-            None => Ok(JsonValue::Null),
-        },
-        Value::Result(res) => {
-            let mut obj = BTreeMap::new();
-            let tag = if res.is_ok() { "ok" } else { "err" };
-            obj.insert("_variant".to_string(), JsonValue::String(tag.to_string()));
-            obj.insert("payload".to_string(), value_to_json(res.payload())?);
-            Ok(JsonValue::Object(obj))
-        }
-        Value::Enum(e) => match e.payload() {
-            Some(payload) => {
-                let mut obj = BTreeMap::new();
-                obj.insert(
-                    "_variant".to_string(),
-                    JsonValue::String(e.variant().to_string()),
-                );
-                obj.insert("payload".to_string(), value_to_json(payload)?);
-                Ok(JsonValue::Object(obj))
-            }
-            None => Ok(JsonValue::String(e.variant().to_string())),
-        },
-        Value::Function(_) => Err("function values cannot be serialized to JSON".to_string()),
-        Value::Task(_) => Err("task values cannot be serialized to JSON".to_string()),
-    }
 }
 
 fn json_variant_name(value: &JsonValue) -> Result<String, String> {
@@ -9783,17 +9715,36 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_unicode_escape(&mut self) -> Result<char, String> {
+        const INVALID_PAIR: &str = "invalid JSON unicode surrogate pair";
+
+        let first = self.parse_unicode_unit()?;
+        let scalar = if (0xd800..=0xdbff).contains(&first) {
+            if !self.consume_byte(b'\\') || !self.consume_byte(b'u') {
+                return Err(INVALID_PAIR.into());
+            }
+            let second = self.parse_unicode_unit()?;
+            if !(0xdc00..=0xdfff).contains(&second) {
+                return Err(INVALID_PAIR.into());
+            }
+            0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00)
+        } else {
+            first
+        };
+        char::from_u32(scalar).ok_or_else(|| "invalid JSON unicode scalar".to_string())
+    }
+
+    fn parse_unicode_unit(&mut self) -> Result<u32, String> {
         let mut value = 0_u32;
         for _ in 0..4 {
             let byte = self
                 .next()
                 .ok_or_else(|| "unterminated JSON unicode escape".to_string())?;
-            value = value
-                .checked_mul(16)
-                .and_then(|value| byte.to_digit(16).map(|digit| value + digit))
+            let digit = char::from(byte)
+                .to_digit(16)
                 .ok_or_else(|| "invalid JSON unicode escape".to_string())?;
+            value = (value << 4) | digit;
         }
-        char::from_u32(value).ok_or_else(|| "invalid JSON unicode scalar".to_string())
+        Ok(value)
     }
 
     fn parse_number(&mut self) -> Result<JsonValue, String> {
@@ -9838,16 +9789,6 @@ impl<'a> JsonParser<'a> {
 
     fn peek(&self) -> Option<u8> {
         self.input.as_bytes().get(self.pos).copied()
-    }
-}
-
-trait JsonHexDigit {
-    fn to_digit(self, radix: u32) -> Option<u32>;
-}
-
-impl JsonHexDigit for u8 {
-    fn to_digit(self, radix: u32) -> Option<u32> {
-        (self as char).to_digit(radix)
     }
 }
 

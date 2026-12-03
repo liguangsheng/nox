@@ -6,6 +6,13 @@
 
 ## [未发布]
 
+- 修复：打印循环引用时显示 `<cycle>`；`json.to_json` 返回诊断。两种输出都限制遍历深度和节点数。
+- 修复：CLI 和 LSP 格式化保留 `await` 结果上的后缀操作分组。
+- 工具：`nox run` 实时写出 `print_err`；DAP 停止和断开时先尝试排空已写入管道的输出。
+- 发布：保留构建器生成的 `nox-build-<tag>.json`，上传后用 `scripts/release-audit.sh --published` 核对远端 tag 和资产摘要。
+- 修复：JSON 和 JSONL 接受合法的 UTF-16 代理对；YAML 十进制整数超出 `i64` 时返回错误。
+- 发布：`build-release-assets.sh` 在编译前拒绝与本次目标同名的制品和构建记录，交付时仍不覆盖已有文件。
+
 - 兼容性：`JsonValue` 新增 `ExactNumber`，原有 `Number(f64)` 仍可构造。Rust 调用方可用 `kind`、`as_i64` 和 `as_f64` 读取两种数值。
 - 修复：JSON 整数往返保留 `int` 的全部 64 位。整数解码拒绝非整数和越界数值；`stringify` 转义键和值中的控制字符。
 - 修复：堆登记按对象身份去重；`fmt` 保留无法安全压到单行的插值表达式。

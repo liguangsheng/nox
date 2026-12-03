@@ -99,47 +99,28 @@ fn main() {
             println!("nox {}", env!("CARGO_PKG_VERSION"));
         }
         "run" => {
-            let Some(path) = args.next() else {
-                let path = match manifest_main_from_current_dir() {
+            let path = match args.next() {
+                Some(path) => PathBuf::from(path),
+                None => match manifest_main_from_current_dir() {
                     Ok(path) => path,
                     Err(err) => {
                         eprintln!("run: {err}");
                         process::exit(2);
                     }
-                };
-                let script_args = args.collect();
-                let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
-                runtime.set_args(script_args);
-                match runtime.eval_file(&path) {
-                    Ok(value) => {
-                        print_process_stderr(&mut runtime);
-                        print_run_value(&value);
-                        if let Some(code) = runtime.exit_code() {
-                            process::exit(code as i32);
-                        }
-                    }
-                    Err(err) => {
-                        print_process_stderr(&mut runtime);
-                        print_diagnostic(&path.display().to_string(), &err);
-                        process::exit(1);
-                    }
-                }
-                return;
+                },
             };
-            let script_args = args.collect();
             let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
-            runtime.set_args(script_args);
+            runtime.set_args(args.collect());
+            runtime.set_live_stderr(true);
             match runtime.eval_file(&path) {
                 Ok(value) => {
-                    print_process_stderr(&mut runtime);
                     print_run_value(&value);
                     if let Some(code) = runtime.exit_code() {
                         process::exit(code as i32);
                     }
                 }
                 Err(err) => {
-                    print_process_stderr(&mut runtime);
-                    print_diagnostic(&path, &err);
+                    print_diagnostic(&path.to_string_lossy(), &err);
                     process::exit(1);
                 }
             }

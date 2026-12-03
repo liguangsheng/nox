@@ -107,18 +107,20 @@ emit_plan() {
     shell_quote "$TAG"
     printf ' NOX_RELEASE_ASSET_DIR='
     shell_quote "$DIST"
-    printf ' scripts/release-asset-smoke.sh\n\n'
+    printf ' scripts/release-asset-smoke.sh\n'
+    printf 'NOX_RELEASE_CI_EVIDENCE='
+    shell_quote "$CI_EVIDENCE"
+    printf ' NOX_RELEASE_ASSET_DIR='
+    shell_quote "$DIST"
+    printf ' scripts/release-cutover-check.sh\n\n'
 
-    printf '5. Upload release assets and run strict cutover checks\n'
+    printf '5. Upload and verify the published release\n'
     printf '# Use the upload command printed by scripts/release-upload-plan.sh after creating the GitHub Release.\n'
     printf 'NOX_RELEASE_CI_EVIDENCE='
     shell_quote "$CI_EVIDENCE"
     printf ' NOX_RELEASE_ASSET_DIR='
     shell_quote "$DIST"
-    printf ' scripts/release-cutover-check.sh\n'
-    printf 'NOX_RELEASE_CI_EVIDENCE='
-    shell_quote "$CI_EVIDENCE"
-    printf ' scripts/release-audit.sh\n'
+    printf ' scripts/release-audit.sh --published\n'
 }
 
 if [ "${1:-}" = "--self-test" ]; then
@@ -130,7 +132,7 @@ if [ "${1:-}" = "--self-test" ]; then
 *"CLI_ONLY_TARGET_TRIPLES='x86_64-unknown-linux-musl' scripts/build-release-assets.sh"*\
 *"scripts/release-asset-smoke.sh"*\
 *"scripts/release-cutover-check.sh"*\
-*"scripts/release-audit.sh"*) ;;
+*"scripts/release-audit.sh --published"*) ;;
         *)
             printf 'release command plan: self-test unexpected output:\n%s\n' "$output" >&2
             exit 1

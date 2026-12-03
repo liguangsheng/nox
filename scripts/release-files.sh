@@ -18,10 +18,23 @@ verify_release_asset() (
         printf '%s *%s\n' "$digest" "$archive" | cmp -s - "$sidecar"
 )
 
+require_absent_release_file() {
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        printf 'release file already exists; choose a different output directory: %s\n' "$1" >&2
+        return 1
+    fi
+}
+
 publish_release_assets() (
     stage=$1
     destination=$2
+    record=${3:-}
     set -- "$stage"/nox-*.tar.gz "$stage"/nox-*.sha256
+    if [ -n "$record" ]; then
+        release_filename "$record" || return 1
+        case "$record" in nox-build-*.json) ;; *) return 1 ;; esac
+        set -- "$@" "$stage/$record"
+    fi
     for source do
         if [ ! -f "$source" ]; then
             printf 'missing staged release file: %s\n' "$source" >&2
@@ -31,16 +44,13 @@ publish_release_assets() (
         case "$name" in
             *.tar.gz) partner=${name%.tar.gz}.sha256 ;;
             *.sha256) partner=${name%.sha256}.tar.gz ;;
+            *) partner= ;;
         esac
-        if [ ! -f "$stage/$partner" ]; then
+        if [ -n "$partner" ] && [ ! -f "$stage/$partner" ]; then
             printf 'missing staged release file: %s/%s\n' "$stage" "$partner" >&2
             return 1
         fi
-        target="$destination/$name"
-        if [ -e "$target" ] || [ -L "$target" ]; then
-            printf 'release file already exists; choose a different output directory: %s\n' "$target" >&2
-            return 1
-        fi
+        require_absent_release_file "$destination/$name" || return 1
     done
 
     rollback() {

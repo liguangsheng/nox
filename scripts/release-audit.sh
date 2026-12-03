@@ -6,6 +6,16 @@ NOX_BIN=${NOX_BIN:-"$ROOT/target/debug/nox"}
 VERSION=${NOX_RELEASE_VERSION:-}
 CI_EVIDENCE=${NOX_RELEASE_CI_EVIDENCE:-}
 EXPECT_BLOCKED=${NOX_RELEASE_AUDIT_EXPECT_BLOCKED:-0}
+MODE=preflight
+case "$#:${1:-}" in
+    0:) ;;
+    1:--published) MODE=published ;;
+    *) printf 'usage: %s [--published]\n' "$0" >&2; exit 2 ;;
+esac
+if [ "$MODE" = published ] && [ "$EXPECT_BLOCKED" = 1 ]; then
+    printf 'release audit: blocker smoke cannot verify a published release\n' >&2
+    exit 2
+fi
 
 cd "$ROOT"
 
@@ -302,10 +312,20 @@ else
 fi
 
 if [ "$failures" -eq 0 ]; then
-    pass "PLAN 第 77 项: production release cutover evidence satisfied"
-    note "production release audit passed for $TAG"
-    note "GOAL implementation: ACHIEVED on $TAG (PLAN 完成定义 13 项 + 持续门槛全部成立)"
-    exit 0
+    if [ "$MODE" = preflight ]; then
+        note "release preflight passed for $TAG; published assets not verified"
+        exit 0
+    fi
+    DIST=${NOX_RELEASE_ASSET_DIR:-"/tmp/nox-release-assets-$TAG"}
+    if repo=$(python3 -I -B scripts/release-ci-evidence.py --origin-repository) &&
+        evidence=$(python3 -I -B scripts/release-asset-evidence.py published "$TAG" "$HEAD_COMMIT" "$DIST" "$repo"); then
+        pass "$evidence"
+        pass "PLAN 第 77 项: production release cutover evidence satisfied"
+        note "production release audit passed for $TAG"
+        note "GOAL implementation: ACHIEVED on $TAG (PLAN 完成定义 13 项 + 持续门槛全部成立)"
+        exit 0
+    fi
+    fail "remote Release assets are not verified for $TAG"
 fi
 
 note "production release audit failed with $failures blocker(s)"
