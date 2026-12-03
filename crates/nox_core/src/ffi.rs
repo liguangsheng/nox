@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     ffi::{c_void, CStr, CString},
     os::raw::c_char,
+    panic::{catch_unwind, AssertUnwindSafe},
     ptr,
     rc::Rc,
 };
@@ -128,9 +129,11 @@ pub extern "C" fn nox_core_version() -> *const c_char {
 /// `nox_core_engine_eval` for a string result. It must be freed at most once.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_string_free(value: *mut c_char) {
-    if !value.is_null() {
-        drop(CString::from_raw(value));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !value.is_null() {
+            drop(CString::from_raw(value));
+        }
+    }));
 }
 
 /// # Safety
@@ -139,9 +142,11 @@ pub unsafe extern "C" fn nox_core_string_free(value: *mut c_char) {
 /// array result. It must be freed at most once.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_array_free(handle: *mut NoxCoreArrayHandle) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !handle.is_null() {
+            drop(Box::from_raw(handle));
+        }
+    }));
 }
 
 /// # Safety
@@ -150,9 +155,11 @@ pub unsafe extern "C" fn nox_core_array_free(handle: *mut NoxCoreArrayHandle) {
 /// map result. It must be freed at most once.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_map_free(handle: *mut NoxCoreMapHandle) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !handle.is_null() {
+            drop(Box::from_raw(handle));
+        }
+    }));
 }
 
 /// # Safety
@@ -161,9 +168,11 @@ pub unsafe extern "C" fn nox_core_map_free(handle: *mut NoxCoreMapHandle) {
 /// record result. It must be freed at most once.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_record_free(handle: *mut NoxCoreRecordHandle) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !handle.is_null() {
+            drop(Box::from_raw(handle));
+        }
+    }));
 }
 
 /// # Safety
@@ -172,9 +181,11 @@ pub unsafe extern "C" fn nox_core_record_free(handle: *mut NoxCoreRecordHandle) 
 /// option result. It must be freed at most once.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_option_free(handle: *mut NoxCoreOptionHandle) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !handle.is_null() {
+            drop(Box::from_raw(handle));
+        }
+    }));
 }
 
 /// # Safety
@@ -183,9 +194,11 @@ pub unsafe extern "C" fn nox_core_option_free(handle: *mut NoxCoreOptionHandle) 
 /// result result. It must be freed at most once.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_result_free(handle: *mut NoxCoreResultHandle) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !handle.is_null() {
+            drop(Box::from_raw(handle));
+        }
+    }));
 }
 
 /// # Safety
@@ -193,11 +206,14 @@ pub unsafe extern "C" fn nox_core_result_free(handle: *mut NoxCoreResultHandle) 
 /// `handle` must point to a live array handle.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_array_len(handle: *const NoxCoreArrayHandle) -> usize {
-    if handle.is_null() {
-        return 0;
-    }
-    let handle = &*handle;
-    handle.array.len()
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return 0;
+        }
+        let handle = &*handle;
+        handle.array.len()
+    }))
+    .unwrap_or(0)
 }
 
 /// # Safety
@@ -210,15 +226,18 @@ pub unsafe extern "C" fn nox_core_array_get(
     index: usize,
     out_value: *mut NoxCoreValue,
 ) -> NoxCoreStatus {
-    if handle.is_null() || out_value.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    let handle = &*handle;
-    let Some(value) = handle.array.get(index) else {
-        return NoxCoreStatus::Error;
-    };
-    ptr::write(out_value, value.into());
-    NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_value.is_null() {
+            return NoxCoreStatus::NullPointer;
+        }
+        let handle = &*handle;
+        let Some(value) = handle.array.get(index) else {
+            return NoxCoreStatus::Error;
+        };
+        ptr::write(out_value, value.into());
+        NoxCoreStatus::Ok
+    }))
+    .unwrap_or(NoxCoreStatus::Error)
 }
 
 /// # Safety
@@ -226,11 +245,14 @@ pub unsafe extern "C" fn nox_core_array_get(
 /// `handle` must point to a live map handle.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_map_len(handle: *const NoxCoreMapHandle) -> usize {
-    if handle.is_null() {
-        return 0;
-    }
-    let handle = &*handle;
-    handle.map.len()
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return 0;
+        }
+        let handle = &*handle;
+        handle.map.len()
+    }))
+    .unwrap_or(0)
 }
 
 /// # Safety
@@ -245,17 +267,20 @@ pub unsafe extern "C" fn nox_core_map_keys(
     capacity: usize,
     written: *mut usize,
 ) -> NoxCoreStatus {
-    if handle.is_null() || written.is_null() || (capacity > 0 && out_values.is_null()) {
-        return NoxCoreStatus::NullPointer;
-    }
-    let handle = &*handle;
-    let mut count = 0;
-    for key in handle.map.keys().into_iter().take(capacity) {
-        ptr::write(out_values.add(count), Value::string(key).into());
-        count += 1;
-    }
-    ptr::write(written, count);
-    NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || written.is_null() || (capacity > 0 && out_values.is_null()) {
+            return NoxCoreStatus::NullPointer;
+        }
+        let handle = &*handle;
+        let mut count = 0;
+        for key in handle.map.keys().into_iter().take(capacity) {
+            ptr::write(out_values.add(count), Value::string(key).into());
+            count += 1;
+        }
+        ptr::write(written, count);
+        NoxCoreStatus::Ok
+    }))
+    .unwrap_or(NoxCoreStatus::Error)
 }
 
 /// # Safety
@@ -269,18 +294,21 @@ pub unsafe extern "C" fn nox_core_map_get(
     key: *const c_char,
     out_value: *mut NoxCoreValue,
 ) -> NoxCoreStatus {
-    if handle.is_null() || key.is_null() || out_value.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    let Ok(key) = CStr::from_ptr(key).to_str() else {
-        return NoxCoreStatus::InvalidUtf8;
-    };
-    let handle = &*handle;
-    let Some(value) = handle.map.get(key) else {
-        return NoxCoreStatus::Error;
-    };
-    ptr::write(out_value, value.into());
-    NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || key.is_null() || out_value.is_null() {
+            return NoxCoreStatus::NullPointer;
+        }
+        let Ok(key) = CStr::from_ptr(key).to_str() else {
+            return NoxCoreStatus::InvalidUtf8;
+        };
+        let handle = &*handle;
+        let Some(value) = handle.map.get(key) else {
+            return NoxCoreStatus::Error;
+        };
+        ptr::write(out_value, value.into());
+        NoxCoreStatus::Ok
+    }))
+    .unwrap_or(NoxCoreStatus::Error)
 }
 
 /// # Safety
@@ -294,18 +322,21 @@ pub unsafe extern "C" fn nox_core_record_field(
     name: *const c_char,
     out_value: *mut NoxCoreValue,
 ) -> NoxCoreStatus {
-    if handle.is_null() || name.is_null() || out_value.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    let Ok(name) = CStr::from_ptr(name).to_str() else {
-        return NoxCoreStatus::InvalidUtf8;
-    };
-    let handle = &*handle;
-    let Some(value) = handle.record.fields.get(name).cloned() else {
-        return NoxCoreStatus::Error;
-    };
-    ptr::write(out_value, value.into());
-    NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || name.is_null() || out_value.is_null() {
+            return NoxCoreStatus::NullPointer;
+        }
+        let Ok(name) = CStr::from_ptr(name).to_str() else {
+            return NoxCoreStatus::InvalidUtf8;
+        };
+        let handle = &*handle;
+        let Some(value) = handle.record.fields.get(name).cloned() else {
+            return NoxCoreStatus::Error;
+        };
+        ptr::write(out_value, value.into());
+        NoxCoreStatus::Ok
+    }))
+    .unwrap_or(NoxCoreStatus::Error)
 }
 
 /// # Safety
@@ -313,11 +344,14 @@ pub unsafe extern "C" fn nox_core_record_field(
 /// `handle` must point to a live option handle.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_option_is_some(handle: *const NoxCoreOptionHandle) -> bool {
-    if handle.is_null() {
-        return false;
-    }
-    let handle = &*handle;
-    handle.option.payload.is_some()
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return false;
+        }
+        let handle = &*handle;
+        handle.option.payload.is_some()
+    }))
+    .unwrap_or(false)
 }
 
 /// # Safety
@@ -329,15 +363,18 @@ pub unsafe extern "C" fn nox_core_option_payload(
     handle: *const NoxCoreOptionHandle,
     out_value: *mut NoxCoreValue,
 ) -> NoxCoreStatus {
-    if handle.is_null() || out_value.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    let handle = &*handle;
-    let Some(payload) = handle.option.payload.clone() else {
-        return NoxCoreStatus::Error;
-    };
-    ptr::write(out_value, payload.into());
-    NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_value.is_null() {
+            return NoxCoreStatus::NullPointer;
+        }
+        let handle = &*handle;
+        let Some(payload) = handle.option.payload.clone() else {
+            return NoxCoreStatus::Error;
+        };
+        ptr::write(out_value, payload.into());
+        NoxCoreStatus::Ok
+    }))
+    .unwrap_or(NoxCoreStatus::Error)
 }
 
 /// # Safety
@@ -345,11 +382,14 @@ pub unsafe extern "C" fn nox_core_option_payload(
 /// `handle` must point to a live result handle.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_result_is_ok(handle: *const NoxCoreResultHandle) -> bool {
-    if handle.is_null() {
-        return false;
-    }
-    let handle = &*handle;
-    matches!(handle.result.variant, ResultVariant::Ok(_))
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return false;
+        }
+        let handle = &*handle;
+        matches!(handle.result.variant, ResultVariant::Ok(_))
+    }))
+    .unwrap_or(false)
 }
 
 /// # Safety
@@ -361,15 +401,18 @@ pub unsafe extern "C" fn nox_core_result_payload(
     handle: *const NoxCoreResultHandle,
     out_value: *mut NoxCoreValue,
 ) -> NoxCoreStatus {
-    if handle.is_null() || out_value.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    let handle = &*handle;
-    let payload = match &handle.result.variant {
-        ResultVariant::Ok(payload) | ResultVariant::Err(payload) => payload.clone(),
-    };
-    ptr::write(out_value, payload.into());
-    NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_value.is_null() {
+            return NoxCoreStatus::NullPointer;
+        }
+        let handle = &*handle;
+        let payload = match &handle.result.variant {
+            ResultVariant::Ok(payload) | ResultVariant::Err(payload) => payload.clone(),
+        };
+        ptr::write(out_value, payload.into());
+        NoxCoreStatus::Ok
+    }))
+    .unwrap_or(NoxCoreStatus::Error)
 }
 
 impl TryFrom<NoxCoreValueKind> for ScalarType {
@@ -500,11 +543,14 @@ impl TryFrom<NoxCoreValue> for Value {
 
 #[no_mangle]
 pub extern "C" fn nox_core_engine_new() -> *mut NoxCoreEngine {
-    Box::into_raw(Box::new(NoxCoreEngine {
-        engine: Engine::new(),
-        last_error: None,
-        userdata: Rc::new(Cell::new(ptr::null_mut())),
+    catch_unwind(AssertUnwindSafe(|| {
+        Box::into_raw(Box::new(NoxCoreEngine {
+            engine: Engine::new(),
+            last_error: None,
+            userdata: Rc::new(Cell::new(ptr::null_mut())),
+        }))
     }))
+    .unwrap_or(ptr::null_mut())
 }
 
 impl NoxCoreEngine {
@@ -525,9 +571,11 @@ impl NoxCoreEngine {
 /// used again.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_engine_free(engine: *mut NoxCoreEngine) {
-    if !engine.is_null() {
-        drop(Box::from_raw(engine));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !engine.is_null() {
+            drop(Box::from_raw(engine));
+        }
+    }));
 }
 
 /// # Safety
@@ -539,11 +587,14 @@ pub unsafe extern "C" fn nox_core_engine_set_userdata(
     engine: *mut NoxCoreEngine,
     userdata: *mut c_void,
 ) -> NoxCoreStatus {
-    if engine.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    (*engine).userdata.set(userdata);
-    NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            return NoxCoreStatus::NullPointer;
+        }
+        (*engine).userdata.set(userdata);
+        NoxCoreStatus::Ok
+    }))
+    .unwrap_or(NoxCoreStatus::Error)
 }
 
 /// # Safety
@@ -551,10 +602,13 @@ pub unsafe extern "C" fn nox_core_engine_set_userdata(
 /// `engine` must point to a live engine returned by `nox_core_engine_new`.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_engine_userdata(engine: *const NoxCoreEngine) -> *mut c_void {
-    if engine.is_null() {
-        return ptr::null_mut();
-    }
-    (*engine).userdata.get()
+    catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            return ptr::null_mut();
+        }
+        (*engine).userdata.get()
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 /// # Safety
@@ -574,18 +628,21 @@ pub unsafe extern "C" fn nox_core_engine_register_host_function(
     callback: Option<NoxCoreHostCallback>,
     ctx: *mut c_void,
 ) -> NoxCoreStatus {
-    register_c_host_function(CHostRegistration {
-        engine,
-        name,
-        param_types,
-        param_count,
-        return_type,
-        callback,
-        ctx,
-        docstring: ptr::null(),
-        capabilities: ptr::null(),
-        capability_count: 0,
-    })
+    catch_unwind(AssertUnwindSafe(|| {
+        register_c_host_function(CHostRegistration {
+            engine,
+            name,
+            param_types,
+            param_count,
+            return_type,
+            callback,
+            ctx,
+            docstring: ptr::null(),
+            capabilities: ptr::null(),
+            capability_count: 0,
+        })
+    }))
+    .unwrap_or_else(|_| set_c_panic_status(engine))
 }
 
 /// # Safety
@@ -610,18 +667,21 @@ pub unsafe extern "C" fn nox_core_engine_register_host_function_ex(
     capabilities: *const *const c_char,
     capability_count: usize,
 ) -> NoxCoreStatus {
-    register_c_host_function(CHostRegistration {
-        engine,
-        name,
-        param_types,
-        param_count,
-        return_type,
-        callback,
-        ctx,
-        docstring,
-        capabilities,
-        capability_count,
-    })
+    catch_unwind(AssertUnwindSafe(|| {
+        register_c_host_function(CHostRegistration {
+            engine,
+            name,
+            param_types,
+            param_count,
+            return_type,
+            callback,
+            ctx,
+            docstring,
+            capabilities,
+            capability_count,
+        })
+    }))
+    .unwrap_or_else(|_| set_c_panic_status(engine))
 }
 
 struct CHostRegistration {
@@ -766,6 +826,13 @@ unsafe fn register_c_host_function(registration: CHostRegistration) -> NoxCoreSt
     }
 }
 
+unsafe fn set_c_panic_status(engine: *mut NoxCoreEngine) -> NoxCoreStatus {
+    if !engine.is_null() {
+        (*engine).set_error("internal panic across C FFI boundary");
+    }
+    NoxCoreStatus::Error
+}
+
 /// # Safety
 ///
 /// `engine` must point to a live engine returned by `nox_core_engine_new`.
@@ -775,23 +842,26 @@ pub unsafe extern "C" fn nox_core_engine_check(
     engine: *mut NoxCoreEngine,
     source: *const c_char,
 ) -> NoxCoreStatus {
-    if engine.is_null() || source.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    (*engine).clear_error();
-
-    let Ok(source) = CStr::from_ptr(source).to_str() else {
-        (*engine).set_error("source is not valid UTF-8");
-        return NoxCoreStatus::InvalidUtf8;
-    };
-
-    match (*engine).engine.check(source) {
-        Ok(()) => NoxCoreStatus::Ok,
-        Err(err) => {
-            (*engine).set_error(err.to_string());
-            NoxCoreStatus::Error
+    catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || source.is_null() {
+            return NoxCoreStatus::NullPointer;
         }
-    }
+        (*engine).clear_error();
+
+        let Ok(source) = CStr::from_ptr(source).to_str() else {
+            (*engine).set_error("source is not valid UTF-8");
+            return NoxCoreStatus::InvalidUtf8;
+        };
+
+        match (*engine).engine.check(source) {
+            Ok(()) => NoxCoreStatus::Ok,
+            Err(err) => {
+                (*engine).set_error(err.to_string());
+                NoxCoreStatus::Error
+            }
+        }
+    }))
+    .unwrap_or_else(|_| set_c_panic_status(engine))
 }
 
 /// # Safety
@@ -805,26 +875,29 @@ pub unsafe extern "C" fn nox_core_engine_eval(
     source: *const c_char,
     out_value: *mut NoxCoreValue,
 ) -> NoxCoreStatus {
-    if engine.is_null() || source.is_null() || out_value.is_null() {
-        return NoxCoreStatus::NullPointer;
-    }
-    (*engine).clear_error();
-
-    let Ok(source) = CStr::from_ptr(source).to_str() else {
-        (*engine).set_error("source is not valid UTF-8");
-        return NoxCoreStatus::InvalidUtf8;
-    };
-
-    match (*engine).engine.eval(source) {
-        Ok(value) => {
-            ptr::write(out_value, value.into());
-            NoxCoreStatus::Ok
+    catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || source.is_null() || out_value.is_null() {
+            return NoxCoreStatus::NullPointer;
         }
-        Err(err) => {
-            (*engine).set_error(err.to_string());
-            NoxCoreStatus::Error
+        (*engine).clear_error();
+
+        let Ok(source) = CStr::from_ptr(source).to_str() else {
+            (*engine).set_error("source is not valid UTF-8");
+            return NoxCoreStatus::InvalidUtf8;
+        };
+
+        match (*engine).engine.eval(source) {
+            Ok(value) => {
+                ptr::write(out_value, value.into());
+                NoxCoreStatus::Ok
+            }
+            Err(err) => {
+                (*engine).set_error(err.to_string());
+                NoxCoreStatus::Error
+            }
         }
-    }
+    }))
+    .unwrap_or_else(|_| set_c_panic_status(engine))
 }
 
 /// # Safety
@@ -834,13 +907,16 @@ pub unsafe extern "C" fn nox_core_engine_eval(
 /// operation that mutates the engine's last-error slot or until engine free.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_engine_last_error(engine: *const NoxCoreEngine) -> *const c_char {
-    if engine.is_null() {
-        return ptr::null();
-    }
-    (*engine)
-        .last_error
-        .as_ref()
-        .map_or(ptr::null(), |error| error.as_ptr())
+    catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            return ptr::null();
+        }
+        (*engine)
+            .last_error
+            .as_ref()
+            .map_or(ptr::null(), |error| error.as_ptr())
+    }))
+    .unwrap_or(ptr::null())
 }
 
 /// # Safety
@@ -849,7 +925,9 @@ pub unsafe extern "C" fn nox_core_engine_last_error(engine: *const NoxCoreEngine
 /// `nox_core_engine_new`.
 #[no_mangle]
 pub unsafe extern "C" fn nox_core_engine_clear_error(engine: *mut NoxCoreEngine) {
-    if !engine.is_null() {
-        (*engine).clear_error();
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !engine.is_null() {
+            (*engine).clear_error();
+        }
+    }));
 }

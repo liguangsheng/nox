@@ -219,16 +219,20 @@ impl<'a> Vm<'a> {
         heap.track_value(value, self.max_array_length)
             .map_err(|(size, cap)| array_length_error(size, cap, span))?;
         let mut captures = self.captures.borrow_mut();
-        let count = self.max_heap_objects.map(|_| heap.object_count());
+        let mut count = self.max_heap_objects.map(|_| heap.object_count());
         let over_limit = count
             .zip(self.max_heap_objects)
             .is_some_and(|(count, max)| count > max);
-        let count = if (over_limit || captures.sweep_due()) && captures.sweep(&heap) {
+        if (over_limit || captures.sweep_due()) && captures.sweep(&heap) {
             heap.collect();
-            count.map(|_| heap.object_count())
-        } else {
-            count
-        };
+            count = self.max_heap_objects.map(|_| heap.object_count());
+        }
+        let over_limit = count
+            .zip(self.max_heap_objects)
+            .is_some_and(|(count, max)| count > max);
+        if (over_limit || heap.cycle_sweep_due()) && heap.collect_cycles() {
+            count = self.max_heap_objects.map(|_| heap.object_count());
+        }
         if let Some((count, max)) = count.zip(self.max_heap_objects) {
             if count > max {
                 return Err(Diagnostic::new(

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from urllib.parse import quote
 
 
 SCHEMA = "nox.release-build.v1"
+SMOKE_SCHEMA = "nox.release-smoke.v1"
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -29,6 +31,58 @@ def digest(path):
 
 def record_name(tag):
     return f"nox-build-{tag}.json"
+
+
+def smoke_record_name(tag):
+    return f"nox-smoke-{tag}.json"
+
+
+def write_smoke_record(directory, tag, commit, expected):
+    record = {"schema": SMOKE_SCHEMA, "tag": tag, "commit": commit, "sha256": expected}
+    with tempfile.TemporaryDirectory(prefix=".nox-smoke-", dir=directory) as tmp:
+        staged = Path(tmp) / smoke_record_name(tag)
+        staged.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        staged.replace(directory / smoke_record_name(tag))
+
+
+def run_smoke_and_record(directory, tag, commit, required):
+    expected = local_digests(directory, tag, commit, required)
+    if (os.environ.get("NOX_RELEASE_ASSET_SMOKE_RUN") == "never"
+            or os.environ.get("NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED") == "never"):
+        raise ValueError("cannot record smoke evidence when smoke execution is disabled")
+    smoke_script = Path(__file__).with_name("release-asset-smoke.sh")
+    env = {
+        **os.environ,
+        "NOX_RELEASE_TAG": tag,
+        "NOX_RELEASE_VERSION": tag.removeprefix("v"),
+        "NOX_RELEASE_ASSET_MANIFEST": "",
+        "NOX_RELEASE_ASSET_SMOKE_RUN": "always",
+        "NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED": "auto",
+    }
+    with tempfile.TemporaryDirectory(prefix="nox-smoke-input-") as tmp:
+        snapshot = Path(tmp).resolve()
+        for name, checksum in expected.items():
+            copy = snapshot / name
+            shutil.copyfile(directory / name, copy)
+            if digest(copy) != checksum:
+                raise ValueError(f"asset changed while staging smoke input: {name}")
+        subprocess.run([str(smoke_script)], env={**env, "NOX_RELEASE_ASSET_DIR": str(snapshot)},
+                       timeout=300, check=True)
+    if local_digests(directory, tag, commit, required) != expected:
+        raise ValueError("asset digests changed during smoke")
+    write_smoke_record(directory, tag, commit, expected)
+    return expected
+
+
+def verify_smoke_record(directory, tag, commit, expected):
+    smoke_path = directory / smoke_record_name(tag)
+    if not smoke_path.is_file():
+        raise ValueError(f"missing local smoke record {smoke_path.name}; run release-cutover-check.sh first")
+    record = json.loads(smoke_path.read_text(encoding="utf-8"))
+    if (not isinstance(record, dict) or record.get("schema") != SMOKE_SCHEMA
+            or record.get("tag") != tag or record.get("commit") != commit
+            or record.get("sha256") != expected):
+        raise ValueError("smoke record does not match the release tag, commit, and asset digests")
 
 
 def record_build(directory, tag, commit):
@@ -165,6 +219,18 @@ def self_test():
         record_build(directory, tag, commit)
         expected = local_digests(directory, tag, commit, required)
         rejects("build record does not match", local_digests, directory, tag, "2" * 40, required)
+        rejects("missing local smoke record", verify_smoke_record, directory, tag, commit, expected)
+        write_smoke_record(directory, tag, commit, expected)
+        verify_smoke_record(directory, tag, commit, expected)
+        rejects("smoke record does not match", verify_smoke_record, directory, tag, "2" * 40, expected)
+        rejects(
+            "smoke record does not match",
+            verify_smoke_record,
+            directory,
+            tag,
+            commit,
+            {**expected, required[0]: "0" * 64},
+        )
         (directory / required[0]).write_bytes(b"changed")
         rejects("local digest does not match", local_digests, directory, tag, commit, required)
         (directory / record_name(tag)).unlink()
@@ -215,7 +281,7 @@ def main():
         self_test()
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("record", "local", "published"))
+    parser.add_argument("mode", choices=("record", "local", "smoke", "published"))
     parser.add_argument("tag")
     parser.add_argument("commit")
     parser.add_argument("directory", type=Path)
@@ -231,8 +297,14 @@ def main():
     if args.mode == "record":
         record_build(args.directory, args.tag, args.commit)
         return
-    expected = local_digests(args.directory, args.tag, args.commit, required_files(args.tag))
+    required = required_files(args.tag)
+    if args.mode == "smoke":
+        expected = run_smoke_and_record(args.directory, args.tag, args.commit, required)
+        print(f"smoke asset evidence recorded for {args.tag}: {len(expected)} files")
+        return
+    expected = local_digests(args.directory, args.tag, args.commit, required)
     if args.mode == "published":
+        verify_smoke_record(args.directory, args.tag, args.commit, expected)
         verify_published(args.repository, args.tag, args.commit, expected)
     print(f"{args.mode} asset evidence verified for {args.tag}: {len(expected)} files")
 

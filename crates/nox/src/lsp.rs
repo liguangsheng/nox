@@ -468,12 +468,15 @@ impl LspServer {
         character: usize,
         new_name: &str,
     ) -> String {
-        if !is_valid_identifier(new_name) {
+        if !is_valid_identifier(new_name) || is_nox_keyword_or_reserved(new_name) {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         }
         let Some((source, symbol)) = self.current_file_rename_symbol(uri, line, character) else {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         };
+        if new_name != symbol.name && has_rename_target_collision(source, new_name) {
+            return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
+        }
         let edits = rename_identifier_ranges(source, &symbol.name)
             .into_iter()
             .map(|(start, end)| {
@@ -2272,6 +2275,55 @@ fn is_valid_identifier(value: &str) -> bool {
         && bytes[1..].iter().copied().all(is_identifier_continue)
 }
 
+fn is_nox_keyword_or_reserved(value: &str) -> bool {
+    matches!(
+        value,
+        "let"
+            | "const"
+            | "type"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "async"
+            | "await"
+            | "fn"
+            | "return"
+            | "if"
+            | "else"
+            | "match"
+            | "while"
+            | "for"
+            | "in"
+            | "import"
+            | "as"
+            | "export"
+            | "record"
+            | "true"
+            | "false"
+            | "null"
+            | "break"
+            | "continue"
+            | "try"
+            | "catch"
+            | "panic"
+            | "defer"
+            | "finally"
+    )
+}
+
+fn has_rename_target_collision(source: &str, new_name: &str) -> bool {
+    top_level_symbols(source)
+        .into_iter()
+        .any(|candidate| candidate.name == new_name)
+        || nested_declaration_names(source)
+            .into_iter()
+            .any(|name| name == new_name)
+        || parameter_names(source)
+            .into_iter()
+            .any(|name| name == new_name)
+        || !rename_identifier_ranges(source, new_name).is_empty()
+}
+
 fn has_unsafe_rename_shadow(source: &str, symbol: &TopLevelSymbol) -> bool {
     top_level_symbols(source)
         .into_iter()
@@ -2293,8 +2345,11 @@ fn nested_declaration_names(source: &str) -> Vec<String> {
         match tokens[index].as_str() {
             "{" => depth += 1,
             "}" => depth = depth.saturating_sub(1),
-            "fn" | "let" | "const" if depth > 0 && index + 1 < tokens.len() => {
-                names.push(tokens[index + 1].clone());
+            "fn" | "let" | "const" | "for" if depth > 0 && index + 1 < tokens.len() => {
+                let next = &tokens[index + 1];
+                if is_valid_identifier(next) && !is_nox_keyword_or_reserved(next) {
+                    names.push(next.clone());
+                }
                 index += 1;
             }
             _ => {}

@@ -2589,6 +2589,17 @@ impl Array {
     pub(crate) fn with_elements<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
         f(&self.elements.borrow())
     }
+
+    pub(crate) fn with_elements_try<R>(&self, f: impl FnOnce(&[Value]) -> R) -> Option<R> {
+        self.elements.try_borrow().ok().map(|elems| f(&elems))
+    }
+
+    pub(crate) fn take_elements_for_gc(&self) -> Option<Vec<Value>> {
+        self.elements
+            .try_borrow_mut()
+            .ok()
+            .map(|mut elements| std::mem::take(&mut *elements))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2693,6 +2704,20 @@ impl Map {
 
     pub(crate) fn with_entries<R>(&self, f: impl FnOnce(&BTreeMap<String, Value>) -> R) -> R {
         f(&self.entries.borrow())
+    }
+
+    pub(crate) fn with_entries_try<R>(
+        &self,
+        f: impl FnOnce(&BTreeMap<String, Value>) -> R,
+    ) -> Option<R> {
+        self.entries.try_borrow().ok().map(|entries| f(&entries))
+    }
+
+    pub(crate) fn take_entries_for_gc(&self) -> Option<BTreeMap<String, Value>> {
+        self.entries
+            .try_borrow_mut()
+            .ok()
+            .map(|mut entries| std::mem::take(&mut *entries))
     }
 }
 
@@ -3230,7 +3255,7 @@ impl Engine {
                 [Value::Float(value)]
                     if value.is_finite()
                         && *value >= i64::MIN as f64
-                        && *value <= i64::MAX as f64 =>
+                        && *value < -(i64::MIN as f64) =>
                 {
                     Ok(Value::Int(value.trunc() as i64))
                 }
@@ -3365,7 +3390,9 @@ impl Engine {
     }
 
     pub fn collect_garbage(&mut self) {
-        self.heap.borrow_mut().collect();
+        let mut heap = self.heap.borrow_mut();
+        heap.collect();
+        heap.collect_cycles();
     }
 
     pub fn heap_object_count(&self) -> usize {
@@ -3618,15 +3645,23 @@ impl Engine {
             parse(tokens)?;
             return Ok(source.to_string());
         }
-        let formatted = format_module(&parser::parse_tokens(&tokens)?);
+        let mut parsed = parser::parse_tokens(&tokens)?;
+        let formatted = format_module(&parsed);
         let formatted = if comments.is_empty() {
             formatted
         } else {
             format_comments::restore(source, &tokens, &comments, &formatted)
                 .unwrap_or_else(|| source.to_string())
         };
-        if formatted != source && lex(&formatted).and_then(parse).is_err() {
-            return Ok(source.to_string());
+        if formatted != source {
+            let Ok(mut reparsed) = lex(&formatted).and_then(parse) else {
+                return Ok(source.to_string());
+            };
+            clear_spans_module(&mut parsed);
+            clear_spans_module(&mut reparsed);
+            if parsed != reparsed {
+                return Ok(source.to_string());
+            }
         }
         Ok(formatted)
     }
@@ -5171,7 +5206,7 @@ fn format_expr_prec(expr: &Expr, parent_precedence: u8) -> String {
         } => {
             format!(
                 "{}[{}] = {}",
-                format_expr_prec(container, precedence),
+                format_expr_prec(container, 13),
                 format_expr(index),
                 format_expr(value)
             )
@@ -5349,5 +5384,238 @@ fn binary_symbol(op: BinaryOp) -> &'static str {
         BinaryOp::Greater => ">",
         BinaryOp::GreaterEqual => ">=",
         BinaryOp::LessEqual => "<=",
+    }
+}
+
+#[inline(never)]
+fn clear_spans_module(module: &mut Module) {
+    clear_spans_stmts(&mut module.statements);
+}
+
+fn clear_spans_stmts(stmts: &mut [Stmt]) {
+    for stmt in stmts {
+        clear_spans_stmt(stmt);
+    }
+}
+
+#[inline(never)]
+fn clear_spans_stmt(stmt: &mut Stmt) {
+    let zero = Span { start: 0, end: 0 };
+    match stmt {
+        Stmt::Import { span, .. }
+        | Stmt::TypeAlias { span, .. }
+        | Stmt::Break { span }
+        | Stmt::Continue { span } => *span = zero,
+        Stmt::Let {
+            target,
+            initializer,
+            span,
+            ..
+        } => {
+            *span = zero;
+            match target {
+                BindingTarget::Name { span, .. }
+                | BindingTarget::Tuple { span, .. }
+                | BindingTarget::Record { span, .. } => *span = zero,
+            }
+            clear_spans_expr(initializer);
+        }
+        Stmt::Enum { variants, span, .. } => {
+            *span = zero;
+            for v in variants {
+                v.span = zero;
+            }
+        }
+        Stmt::Trait { methods, span, .. } => {
+            *span = zero;
+            for m in methods {
+                m.span = zero;
+            }
+        }
+        Stmt::Impl { methods, span, .. } => {
+            *span = zero;
+            for m in methods {
+                m.span = zero;
+                clear_spans_stmts(&mut m.body);
+            }
+        }
+        Stmt::Function { body, span, .. } => {
+            *span = zero;
+            clear_spans_stmts(body);
+        }
+        Stmt::Record { fields, span, .. } => {
+            *span = zero;
+            for f in fields {
+                f.span = zero;
+            }
+        }
+        Stmt::Return { value, span }
+        | Stmt::Expression {
+            expression: value,
+            span,
+        } => {
+            *span = zero;
+            clear_spans_expr(value);
+        }
+        Stmt::If {
+            condition,
+            then_branch,
+            else_branch,
+            span,
+        } => {
+            *span = zero;
+            clear_spans_expr(condition);
+            clear_spans_stmts(then_branch);
+            clear_spans_stmts(else_branch);
+        }
+        Stmt::IfLet {
+            value,
+            then_branch,
+            else_branch,
+            span,
+            ..
+        } => {
+            *span = zero;
+            clear_spans_expr(value);
+            clear_spans_stmts(then_branch);
+            clear_spans_stmts(else_branch);
+        }
+        Stmt::Match {
+            value,
+            cases,
+            default,
+            span,
+        } => {
+            *span = zero;
+            clear_spans_expr(value);
+            for c in cases {
+                c.span = zero;
+                clear_spans_stmts(&mut c.body);
+            }
+            if let Some(d) = default {
+                clear_spans_stmts(d);
+            }
+        }
+        Stmt::LetElse {
+            value,
+            else_branch,
+            span,
+            ..
+        }
+        | Stmt::WhileLet {
+            value,
+            body: else_branch,
+            span,
+            ..
+        }
+        | Stmt::While {
+            condition: value,
+            body: else_branch,
+            span,
+        } => {
+            *span = zero;
+            clear_spans_expr(value);
+            clear_spans_stmts(else_branch);
+        }
+        Stmt::For {
+            start,
+            end,
+            body,
+            span,
+            ..
+        } => {
+            *span = zero;
+            clear_spans_expr(start);
+            clear_spans_expr(end);
+            clear_spans_stmts(body);
+        }
+        Stmt::Block { statements, span } => {
+            *span = zero;
+            clear_spans_stmts(statements);
+        }
+    }
+}
+
+#[inline(never)]
+fn clear_spans_expr(expr: &mut Expr) {
+    let zero = Span { start: 0, end: 0 };
+    expr.span = zero;
+    match &mut expr.kind {
+        ExprKind::Literal(_) | ExprKind::Variable(_) => {}
+        ExprKind::StringInterpolation(parts) => {
+            for part in parts {
+                part.span = zero;
+                if let Some(inner) = &mut part.expression {
+                    part.source.clear();
+                    clear_spans_expr(inner);
+                }
+            }
+        }
+        ExprKind::Question { value }
+        | ExprKind::Await { value }
+        | ExprKind::Assign { value, .. }
+        | ExprKind::Unary { right: value, .. } => clear_spans_expr(value),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            array: left,
+            index: right,
+        } => {
+            clear_spans_expr(left);
+            clear_spans_expr(right);
+        }
+        ExprKind::Call {
+            callee,
+            args,
+            paren_span,
+        } => {
+            *paren_span = zero;
+            clear_spans_expr(callee);
+            for arg in args {
+                clear_spans_expr(arg);
+            }
+        }
+        ExprKind::ArrayLiteral { elements } => {
+            for e in elements {
+                match e {
+                    ArrayElement::Expr(v) | ArrayElement::Spread(v) => clear_spans_expr(v),
+                }
+            }
+        }
+        ExprKind::TupleLiteral { elements } => {
+            for v in elements {
+                clear_spans_expr(v);
+            }
+        }
+        ExprKind::MapLiteral { entries } => {
+            for entry in entries {
+                match entry {
+                    MapEntry::Entry { key, value } => {
+                        clear_spans_expr(key);
+                        clear_spans_expr(value);
+                    }
+                    MapEntry::Spread(v) => clear_spans_expr(v),
+                }
+            }
+        }
+        ExprKind::RecordLiteral { fields, .. } => {
+            for (_, v, fspan) in fields {
+                *fspan = zero;
+                clear_spans_expr(v);
+            }
+        }
+        ExprKind::IndexAssign {
+            container,
+            index,
+            value,
+        } => {
+            clear_spans_expr(container);
+            clear_spans_expr(index);
+            clear_spans_expr(value);
+        }
+        ExprKind::FunctionLiteral { body, .. } => clear_spans_stmts(body),
+        ExprKind::Field { receiver, span, .. } => {
+            *span = zero;
+            clear_spans_expr(receiver);
+        }
     }
 }

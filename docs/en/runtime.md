@@ -2,7 +2,7 @@
 
 The `nox` crate provides the default runtime on top of `nox_core`.
 
-By default, runtime permissions are conservative. The CLI grants only the filesystem read access needed to load the entry file and imports. Environment variables, timers, network access, filesystem writes, process execution, and async task helpers require explicit permission.
+By default, runtime permissions are conservative. The CLI grants read-only `filesystem` access (`RuntimePermissions::cli()`, used to load the entry file, imports, and `std/fs` read helpers without path allowlist restrictions; embedding hosts can narrow reads with `allow_filesystem_read_under`). Environment variables, timers, network access, filesystem writes, process execution, and async task helpers require explicit permission.
 
 Prefer static standard library modules:
 
@@ -177,6 +177,11 @@ Both helpers reuse the `filesystem` (read) and `filesystem_write` capabilities
 and their respective allowlist checks. Reads return `result.err` for missing
 files or permission failures; writes return `result.err` when any element of
 `bytes` falls outside `0..=255`.
+
+With a write allowlist, file writes check the resolved destination or its
+parent. Dangling symlinks and destinations outside the allowlist are denied.
+Hosts must still prevent untrusted processes from replacing directory entries
+concurrently; the allowlist is not OS-level isolation.
 
 `std/fs.nox` also exposes `canonicalize(path) -> result[str, str]`: it returns
 the absolute canonical path with symlinks resolved. The input path is gated by

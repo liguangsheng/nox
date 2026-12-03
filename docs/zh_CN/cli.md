@@ -94,7 +94,7 @@ cargo run -p nox -- run examples/args.nox alpha beta
 84
 ```
 
-CLI 运行默认只授予文件系统读能力，用于入口文件和 import。环境、定时器、网络和
+CLI 运行默认授予只读 `filesystem` 能力（`RuntimePermissions::cli()`，用于读取入口文件、import 及 `std/fs` 只读辅助函数，默认不设路径白名单限制；嵌入宿主可通过 `allow_filesystem_read_under` 限制读取根目录）。环境、定时器、网络、文件写入、子进程和
 异步任务权限不会默认授予。
 
 CLI 在加载入口文件之前会从入口文件所在目录向上查找 `nox.toml`。找到时，

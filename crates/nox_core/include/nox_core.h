@@ -31,6 +31,7 @@ typedef enum NoxCoreValueKind {
     NOX_CORE_VALUE_JSON = 11,
     NOX_CORE_VALUE_TUPLE = 12,
     NOX_CORE_VALUE_ENUM = 13,
+    NOX_CORE_VALUE_TASK = 14,
 } NoxCoreValueKind;
 
 typedef struct NoxCoreValue {

@@ -30,11 +30,15 @@ struct Parser<'a> {
     expression_depth: usize,
     block_depth: usize,
     unary_depth: usize,
+    type_depth: usize,
+    pattern_depth: usize,
 }
 
-const MAX_EXPRESSION_DEPTH: usize = 128;
-const MAX_BLOCK_DEPTH: usize = 128;
-const MAX_UNARY_DEPTH: usize = 128;
+const MAX_EXPRESSION_DEPTH: usize = 64;
+const MAX_BLOCK_DEPTH: usize = 64;
+const MAX_UNARY_DEPTH: usize = 64;
+const MAX_TYPE_DEPTH: usize = 64;
+const MAX_PATTERN_DEPTH: usize = 64;
 
 type FunctionTypeParams = (Vec<String>, Vec<Vec<ConstraintMarker>>, Vec<Vec<String>>);
 
@@ -49,6 +53,8 @@ impl<'a> Parser<'a> {
             expression_depth: 0,
             block_depth: 0,
             unary_depth: 0,
+            type_depth: 0,
+            pattern_depth: 0,
         }
     }
 
@@ -588,6 +594,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self) -> Result<Type, Diagnostic> {
+        if self.type_depth >= MAX_TYPE_DEPTH {
+            return Err(
+                Diagnostic::new("type nesting is too deep", self.peek_token().span)
+                    .with_code("parse.nesting-depth"),
+            );
+        }
+        self.type_depth += 1;
+        let result = self.parse_type_inner();
+        self.type_depth -= 1;
+        result
+    }
+
+    fn parse_type_inner(&mut self) -> Result<Type, Diagnostic> {
         if self.match_kind(&TokenKind::Fn) {
             self.consume(&TokenKind::LeftParen, "expected '(' after 'fn' type")?;
             let mut params = Vec::new();
@@ -763,64 +782,123 @@ impl<'a> Parser<'a> {
     }
 
     fn if_statement(&mut self) -> Result<Stmt, Diagnostic> {
-        let start = self.previous().span;
-        if self.match_kind(&TokenKind::Let) {
-            return self.if_let_statement(start);
+        enum PendingIf {
+            If {
+                start: Span,
+                condition: Expr,
+                then_branch: Vec<Stmt>,
+                then_end: Span,
+            },
+            IfLet {
+                start: Span,
+                pattern: MatchCaseValue,
+                value: Expr,
+                then_branch: Vec<Stmt>,
+                then_end: Span,
+            },
         }
-        self.consume(&TokenKind::LeftParen, "expected '(' after 'if'")?;
-        let condition = self.expression()?;
-        self.consume(&TokenKind::RightParen, "expected ')' after if condition")?;
-        self.consume(&TokenKind::LeftBrace, "expected '{' before if branch")?;
-        let (then_branch, then_end) = self.block_statements()?;
-        let mut else_branch = Vec::new();
-        let mut end = then_end;
-        if self.match_kind(&TokenKind::Else) {
-            if self.match_kind(&TokenKind::If) {
-                let branch = self.if_statement()?;
-                end = statement_span(&branch);
-                else_branch = vec![branch];
-            } else {
-                self.consume(&TokenKind::LeftBrace, "expected '{' before else branch")?;
-                let (branch, else_end) = self.block_statements()?;
-                else_branch = branch;
-                end = else_end;
-            }
-        }
-        Ok(Stmt::If {
-            condition,
-            then_branch,
-            else_branch,
-            span: start.join(end),
-        })
-    }
 
-    fn if_let_statement(&mut self, start: Span) -> Result<Stmt, Diagnostic> {
-        let pattern = self.let_pattern()?;
-        self.consume(&TokenKind::Equal, "expected '=' after if-let pattern")?;
-        let value = self.let_condition_value()?;
-        self.consume(&TokenKind::LeftBrace, "expected '{' before if-let branch")?;
-        let (then_branch, then_end) = self.block_statements()?;
-        let mut else_branch = Vec::new();
-        let mut end = then_end;
-        if self.match_kind(&TokenKind::Else) {
-            if self.match_kind(&TokenKind::If) {
-                let branch = self.if_statement()?;
-                end = statement_span(&branch);
-                else_branch = vec![branch];
-            } else {
-                self.consume(&TokenKind::LeftBrace, "expected '{' before else branch")?;
-                let (branch, else_end) = self.block_statements()?;
-                else_branch = branch;
-                end = else_end;
+        let mut branches = Vec::new();
+        let mut final_else = Vec::new();
+        let mut final_end;
+
+        loop {
+            if self.block_depth + branches.len() >= MAX_BLOCK_DEPTH {
+                return Err(
+                    Diagnostic::new("if-else chain is too deep", self.peek_token().span)
+                        .with_code("parse.nesting-depth"),
+                );
             }
+            let start = self.previous().span;
+            if self.match_kind(&TokenKind::Let) {
+                let pattern = self.let_pattern()?;
+                self.consume(&TokenKind::Equal, "expected '=' after if-let pattern")?;
+                let value = self.let_condition_value()?;
+                self.consume(&TokenKind::LeftBrace, "expected '{' before if-let branch")?;
+                let (then_branch, then_end) = self.block_statements()?;
+                final_end = then_end;
+                branches.push(PendingIf::IfLet {
+                    start,
+                    pattern,
+                    value,
+                    then_branch,
+                    then_end,
+                });
+            } else {
+                self.consume(&TokenKind::LeftParen, "expected '(' after 'if'")?;
+                let condition = self.expression()?;
+                self.consume(&TokenKind::RightParen, "expected ')' after if condition")?;
+                self.consume(&TokenKind::LeftBrace, "expected '{' before if branch")?;
+                let (then_branch, then_end) = self.block_statements()?;
+                final_end = then_end;
+                branches.push(PendingIf::If {
+                    start,
+                    condition,
+                    then_branch,
+                    then_end,
+                });
+            }
+
+            if !self.match_kind(&TokenKind::Else) {
+                break;
+            }
+            if self.match_kind(&TokenKind::If) {
+                continue;
+            }
+            self.consume(&TokenKind::LeftBrace, "expected '{' before else branch")?;
+            let (else_branch, else_end) = self.block_statements()?;
+            final_else = else_branch;
+            final_end = else_end;
+            break;
         }
-        Ok(Stmt::IfLet {
-            pattern,
-            value,
-            then_branch,
-            else_branch,
-            span: start.join(end),
-        })
+
+        let mut current_else = final_else;
+        let mut current_end = final_end;
+        for branch in branches.into_iter().rev() {
+            let stmt = match branch {
+                PendingIf::If {
+                    start,
+                    condition,
+                    then_branch,
+                    then_end,
+                } => {
+                    let end = if current_else.is_empty() {
+                        then_end
+                    } else {
+                        current_end
+                    };
+                    Stmt::If {
+                        condition,
+                        then_branch,
+                        else_branch: current_else,
+                        span: start.join(end),
+                    }
+                }
+                PendingIf::IfLet {
+                    start,
+                    pattern,
+                    value,
+                    then_branch,
+                    then_end,
+                } => {
+                    let end = if current_else.is_empty() {
+                        then_end
+                    } else {
+                        current_end
+                    };
+                    Stmt::IfLet {
+                        pattern,
+                        value,
+                        then_branch,
+                        else_branch: current_else,
+                        span: start.join(end),
+                    }
+                }
+            };
+            current_end = statement_span(&stmt);
+            current_else = vec![stmt];
+        }
+        Ok(current_else.pop().expect("at least one if branch"))
     }
 
     fn match_statement(&mut self) -> Result<Stmt, Diagnostic> {
@@ -947,14 +1025,23 @@ impl<'a> Parser<'a> {
     }
 
     fn match_case_payload(&mut self, constructor: &str) -> Result<MatchCaseValue, Diagnostic> {
+        if self.pattern_depth >= MAX_PATTERN_DEPTH {
+            return Err(
+                Diagnostic::new("pattern nesting is too deep", self.peek_token().span)
+                    .with_code("parse.nesting-depth"),
+            );
+        }
         if self.check(&TokenKind::RightParen) {
             return Err(Diagnostic::new(
                 format!("expected payload pattern in '{constructor}' match case"),
                 self.peek_token().span,
             ));
         }
+        self.pattern_depth += 1;
         let token = self.advance().clone();
-        self.match_case_value(token, true)
+        let result = self.match_case_value(token, true);
+        self.pattern_depth -= 1;
+        result
     }
 
     fn while_statement(&mut self) -> Result<Stmt, Diagnostic> {
@@ -1063,35 +1150,47 @@ impl<'a> Parser<'a> {
     }
 
     fn assignment(&mut self) -> Result<Expr, Diagnostic> {
-        let expr = self.logical_or()?;
-        if self.match_kind(&TokenKind::Equal) {
-            let equals = self.previous().span;
-            let value = self.assignment()?;
-            let span = expr.span.join(value.span);
-            match expr.kind {
-                ExprKind::Variable(name) => {
-                    return Ok(Expr {
-                        kind: ExprKind::Assign {
-                            name,
-                            value: Box::new(value),
-                        },
-                        span,
-                    });
-                }
-                ExprKind::Index { array, index } => {
-                    return Ok(Expr {
-                        kind: ExprKind::IndexAssign {
-                            container: array,
-                            index,
-                            value: Box::new(value),
-                        },
-                        span,
-                    });
-                }
-                _ => {}
+        let mut expr = self.logical_or()?;
+        let mut targets = Vec::new();
+        while self.match_kind(&TokenKind::Equal) {
+            if self.expression_depth + targets.len() >= MAX_EXPRESSION_DEPTH {
+                return Err(Diagnostic::new(
+                    "expression nesting is too deep",
+                    self.previous().span,
+                )
+                .with_code("parse.nesting-depth"));
             }
-            return Err(Diagnostic::new("invalid assignment target", equals)
-                .with_code("type.assign-target"));
+            let equals = self.previous().span;
+            if !matches!(expr.kind, ExprKind::Variable(_) | ExprKind::Index { .. }) {
+                return Err(Diagnostic::new("invalid assignment target", equals)
+                    .with_code("type.assign-target"));
+            }
+            targets.push((expr, equals));
+            self.expression_depth += 1;
+            let next = self.logical_or();
+            self.expression_depth -= 1;
+            expr = next?;
+        }
+        for (lhs, _) in targets.into_iter().rev() {
+            let span = lhs.span.join(expr.span);
+            expr = match lhs.kind {
+                ExprKind::Variable(name) => Expr {
+                    kind: ExprKind::Assign {
+                        name,
+                        value: Box::new(expr),
+                    },
+                    span,
+                },
+                ExprKind::Index { array, index } => Expr {
+                    kind: ExprKind::IndexAssign {
+                        container: array,
+                        index,
+                        value: Box::new(expr),
+                    },
+                    span,
+                },
+                _ => unreachable!(),
+            };
         }
         Ok(expr)
     }
@@ -1208,44 +1307,75 @@ impl<'a> Parser<'a> {
     }
 
     fn unary(&mut self) -> Result<Expr, Diagnostic> {
-        if self.match_kind(&TokenKind::Bang)
+        let mut prefixes = Vec::new();
+        while self.match_kind(&TokenKind::Bang)
             || self.match_kind(&TokenKind::Minus)
             || self.match_kind(&TokenKind::Tilde)
+            || self.match_kind(&TokenKind::Await)
         {
-            if self.unary_depth >= MAX_UNARY_DEPTH {
+            if self.unary_depth + prefixes.len() >= MAX_UNARY_DEPTH {
                 return Err(Diagnostic::new(
                     "expression nesting is too deep",
                     self.previous().span,
                 )
                 .with_code("parse.nesting-depth"));
             }
-            let token = self.previous().clone();
-            self.unary_depth += 1;
-            let right = self.unary();
-            self.unary_depth -= 1;
-            let right = right?;
-            let span = token.span.join(right.span);
-            let op = match token.kind {
-                TokenKind::Bang => UnaryOp::Not,
-                TokenKind::Minus => UnaryOp::Negate,
-                TokenKind::Tilde => UnaryOp::BitNot,
+            prefixes.push(self.previous().clone());
+        }
+        let added = prefixes.len();
+        self.unary_depth += added;
+        let expr = self.call();
+        self.unary_depth -= added;
+        let mut expr = expr?;
+        for token in prefixes.into_iter().rev() {
+            let span = token.span.join(expr.span);
+            expr = match token.kind {
+                TokenKind::Bang => Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Not,
+                        right: Box::new(expr),
+                    },
+                    span,
+                },
+                TokenKind::Minus => Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Negate,
+                        right: Box::new(expr),
+                    },
+                    span,
+                },
+                TokenKind::Tilde => Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::BitNot,
+                        right: Box::new(expr),
+                    },
+                    span,
+                },
+                TokenKind::Await => Expr {
+                    kind: ExprKind::Await {
+                        value: Box::new(expr),
+                    },
+                    span,
+                },
                 _ => unreachable!(),
             };
-            return Ok(Expr {
-                kind: ExprKind::Unary {
-                    op,
-                    right: Box::new(right),
-                },
-                span,
-            });
         }
-        self.call()
+        Ok(expr)
     }
 
     fn call(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.primary()?;
+        let mut postfix_depth = 0usize;
         loop {
             if self.match_kind(&TokenKind::LeftParen) {
+                postfix_depth += 1;
+                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
+                    return Err(Diagnostic::new(
+                        "expression nesting is too deep",
+                        self.previous().span,
+                    )
+                    .with_code("parse.nesting-depth"));
+                }
                 let mut args = Vec::new();
                 if !self.check(&TokenKind::RightParen) {
                     loop {
@@ -1268,6 +1398,14 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.match_kind(&TokenKind::LeftBracket) {
+                postfix_depth += 1;
+                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
+                    return Err(Diagnostic::new(
+                        "expression nesting is too deep",
+                        self.previous().span,
+                    )
+                    .with_code("parse.nesting-depth"));
+                }
                 let index = self.expression()?;
                 let bracket = self.consume(&TokenKind::RightBracket, "expected ']' after index")?;
                 let span = expr.span.join(bracket.span);
@@ -1281,6 +1419,14 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.match_kind(&TokenKind::Dot) {
+                postfix_depth += 1;
+                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
+                    return Err(Diagnostic::new(
+                        "expression nesting is too deep",
+                        self.previous().span,
+                    )
+                    .with_code("parse.nesting-depth"));
+                }
                 let (name, field_span) =
                     self.consume_identifier("expected field name after '.'")?;
                 let span = expr.span.join(field_span);
@@ -1295,6 +1441,14 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.match_kind(&TokenKind::Question) {
+                postfix_depth += 1;
+                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
+                    return Err(Diagnostic::new(
+                        "expression nesting is too deep",
+                        self.previous().span,
+                    )
+                    .with_code("parse.nesting-depth"));
+                }
                 let question = self.previous().span;
                 let span = expr.span.join(question);
                 expr = Expr {
@@ -1335,16 +1489,6 @@ impl<'a> Parser<'a> {
                 ExprKind::Variable(name)
             }
             TokenKind::Fn => return self.lambda_literal(token.span),
-            TokenKind::Await => {
-                let value = self.unary()?;
-                let span = token.span.join(value.span);
-                return Ok(Expr {
-                    kind: ExprKind::Await {
-                        value: Box::new(value),
-                    },
-                    span,
-                });
-            }
             TokenKind::Reserved(name) => {
                 return Err(Diagnostic::new(
                     format!("'{name}' is a reserved keyword and cannot be used as an identifier"),
@@ -1436,11 +1580,22 @@ impl<'a> Parser<'a> {
         source: &str,
         source_span: Span,
     ) -> Result<Expr, Diagnostic> {
+        if self.expression_depth >= MAX_EXPRESSION_DEPTH {
+            return Err(
+                Diagnostic::new("expression nesting is too deep", source_span)
+                    .with_code("parse.nesting-depth"),
+            );
+        }
         let mut tokens = lex(source).map_err(|err| {
             Diagnostic::new(err.message, source_span).with_code("string.interpolation")
         })?;
         crate::lexer::shift_tokens(&mut tokens, source_span.start);
         let mut parser = Parser::new(&tokens);
+        parser.expression_depth = self.expression_depth;
+        parser.block_depth = self.block_depth;
+        parser.unary_depth = self.unary_depth;
+        parser.type_depth = self.type_depth;
+        parser.pattern_depth = self.pattern_depth;
         let expr = parser.expression().map_err(|err| {
             Diagnostic::new(err.message, source_span).with_code("string.interpolation")
         })?;

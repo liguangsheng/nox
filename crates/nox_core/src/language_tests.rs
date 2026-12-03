@@ -3966,3 +3966,19 @@ fn top_level_async_task_is_rejected_with_stable_code() {
         .unwrap_err();
     assert_eq!(err.code, "async.top-level-task");
 }
+
+#[test]
+fn to_int_rejects_two_to_the_63_rounding_boundary() {
+    let mut engine = Engine::new();
+    let err = engine.eval("to_int(9223372036854775808.0);").unwrap_err();
+    assert!(err.message.contains("int range"), "{err}");
+
+    assert_eq!(
+        engine.eval("to_int(-9223372036854775808.0);").unwrap(),
+        Value::Int(i64::MIN)
+    );
+    assert_eq!(
+        engine.eval("to_int(9223372036854774784.0);").unwrap(),
+        Value::Int(9_223_372_036_854_774_784)
+    );
+}

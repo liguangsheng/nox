@@ -449,8 +449,9 @@ diagnostic。
 并对已存在路径使用 `canonicalize` 解析符号链接和 `..`。规范化后的路径必须位于对应
 root 下，否则返回 `filesystem read permission denied` 或
 `filesystem write permission denied`。空路径返回 `invalid filesystem path`。
-如果目标文件尚不存在，运行时会向上找到最近的已存在父路径并解析符号链接，再拼回缺失的
-后缀；因此经由 allowlist 内部 symlink 写到外部目录的缺失文件也会被拒绝。
+如果目标文件尚不存在，运行时从根开始逐个解析路径分量，拒绝悬空符号链接。写入前检查
+解析后的目标或父目录，不再用原始路径打开文件。宿主仍需防止不可信进程并发替换目录项；
+路径白名单不能代替操作系统隔离。
 权限未授予和文件系统 allowlist 拒绝使用稳定诊断 code `permission.denied`；普通 I/O
 失败、无效路径和参数错误仍按各自错误语义报告。
 缺失但位于允许 root 下的路径仍按普通 I/O 行为处理：`exists` 返回 `false`，

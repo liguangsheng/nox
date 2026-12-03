@@ -159,8 +159,9 @@ Benchmark smoke 只要求 case 成功和 tab-separated 输出格式稳定；数�
        Inspect 内容后先运行 `NOX_RELEASE_ASSET_DIR=/tmp/nox-release-assets-vX.Y.Z scripts/release-upload-plan.sh`
        生成 `gh release upload` 命令，再人工执行输出的命令上传。每个 tarball 必须有对应
        `.sha256` 与之一并上传。上传前用同一个 `NOX_RELEASE_ASSET_DIR` 跑
-       `scripts/release-asset-smoke.sh` 和 `scripts/release-cutover-check.sh`。保留构建器生成的
-       `nox-build-<tag>.json`，不要上传它。它记录实际构建的提交和每个文件的摘要。
+       `scripts/release-asset-smoke.sh` 和 `scripts/release-cutover-check.sh`（后者会运行冒烟并
+       生成 `nox-smoke-<tag>.json`）。保留构建器生成的 `nox-build-<tag>.json` 与
+       `nox-smoke-<tag>.json`，不要上传它们。它们记录实际构建提交、每个文件的摘要及同批次冒烟结果。
        如果 release 资产后续被修复、镜像或重新下载，也对下载后的
        asset 目录再跑一次。该 smoke 会校验 `.sha256`、解包 tarball、对 host-compatible CLI
        asset 执行 `examples/hello.nox`，并对 host-compatible embed SDK 编译 C ABI smoke。
@@ -189,7 +190,8 @@ Benchmark smoke 只要求 case 成功和 tab-separated 输出格式稳定；数�
        NOX_RELEASE_CI_EVIDENCE=<CI-run> NOX_RELEASE_ASSET_DIR=<dir> scripts/release-audit.sh --published
        ```
 
-       终验核对 `origin` 仓库的远端 tag 提交、归档和摘要文件。缺件、摘要不同或无法取得远端证据
+       终验核对 `origin` 仓库的远端 tag 提交、本地构建与冒烟记录（`nox-build-<tag>.json`、
+       `nox-smoke-<tag>.json`）以及远端归档和摘要文件。缺件、缺冒烟记录、摘要不同或无法取得远端证据
        均不通过。预期输出 `GOAL implementation: ACHIEVED on vX.Y.Z`；同时核对文档版本与 CHANGELOG。
 
 ## crates.io 发布预检

@@ -47,8 +47,9 @@ mutation、函数值、lambda 和受限高阶 helper；堆模型仍是 `Rc + Wea
   时，`GcHeap` 把去重后的 `Weak` 引用挂进对应的 `Vec`，方便观察对象数量。
 - 真正的所有权仍然是 `Rc`：`Value::Array(Rc<Array>)` 等持有引用，VM 栈、env、
   函数闭包都通过 clone `Rc` 共享。
-- `collect()` 只是定期把已经 `strong_count == 0` 的弱引用从表里清掉，**不是**
-  tracing GC，也不会回收"实际不可达但相互持有强引用"的循环。
+- `collect()` 清除已经 `strong_count == 0` 的弱引用。`collect_cycles()` 对已跟踪
+  的容器图统计内部强引用，以图外强引用为根标记仍可达的对象，再断开孤立数组和 map
+  的强边。它不改变 `Rc` 所有权，不是全堆 tracing GC。
 - `Engine::heap_object_count()` 返回当前活跃 `Rc` 数量，用于宿主/测试观察泄漏。
 
 所以"堆"在 v0.0.2 阶段更像 Rust 标准库提供的 reference counting + 一个统计表，
@@ -56,8 +57,8 @@ mutation、函数值、lambda 和受限高阶 helper；堆模型仍是 `Rc + Wea
 
 ## 已知约束
 
-- **循环引用会真泄漏**：`Array<Array>` 自包含、record 字段间接互指、闭包持有
-  自身闭包，全都没有 cycle collector，会让对象永远不被释放。
+- **断环范围有限**：只断开已跟踪容器图中孤立的数组和 map；经宿主引用仍可达的
+  容器保持不变。闭包环境由独立的捕获清理管理。
 - **函数对定义环境是 `Weak`**：`FunctionKind::Script { env: Weak<RefCell<EnvData>> }`。
   函数定义时把所属 env 降级为 `Weak`，调用时升级；如果 env 已经被 drop，调用
   会失败。这避免了"函数反向延长 env 生命周期"。v0.0.3 暂缓源码级函数类型和高阶函数，
@@ -96,8 +97,8 @@ mutation、函数值、lambda 和受限高阶 helper；堆模型仍是 `Rc + Wea
   进一步覆盖 120 次嵌套 record handle 创建/free，确认 record 持有的 string、array 和 map
   会随 top-level handle 释放。
 
-`Engine::collect_garbage()` 在被显式调用时清理已经 dropped 的 Weak 引用。
-没有 generation / mark phase。
+`Engine::collect_garbage()` 清理失效的弱引用并回收孤立容器环；VM 也会在对象数
+达到清扫阈值或即将触及堆配额时尝试回收。
 
 ## 选项对比
 

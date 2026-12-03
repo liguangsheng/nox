@@ -21,7 +21,7 @@ Production readiness is defined in engineering release terms: no known high-seve
 
 The first language slice is implemented: spanned tokens, recursive-descent parsing, static type checking, flat bytecode compilation, a VM, typed variables, typed functions, calls, blocks, `if`, `while`, half-open `for` ranges, `return`, arrays, `map[str, T]`, `json`, named `record` values, relative imports, and `export` visibility.
 
-The default runtime resolves `import "..."` relative to the entry file and installs a small typed standard library. Prefer static module imports for file, environment, and time capabilities, for example `import "std/fs.nox" as fs;`. Older global functions remain available as compatibility surface. Runtime permissions are explicit: the CLI only grants the filesystem read access needed for the entry file and imports by default. Environment variables, timers, networking, and async task helpers require separate permissions.
+The default runtime resolves `import "..."` relative to the entry file and installs a small typed standard library. Prefer static module imports for file, environment, and time capabilities, for example `import "std/fs.nox" as fs;`. Older global functions remain available as compatibility surface. Runtime permissions are explicit: the CLI grants read-only `filesystem` access by default (`RuntimePermissions::cli()` enables loading the entry file, imports, and `std/fs` read helpers without path allowlist restrictions; embedding hosts can restrict reads with `allow_filesystem_read_under`). Filesystem writes, environment variables, timers, networking, process execution, and async task helpers require separate permissions.
 
 ## Quick Start
 

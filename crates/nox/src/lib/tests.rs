@@ -6566,3 +6566,110 @@ fn filesystem_write_allowlist_denies_missing_file_under_symlink_escape() {
     assert!(err.message.contains("filesystem write permission denied"));
     assert!(!outside.join("created.txt").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn filesystem_write_allowlist_denies_dangling_symlink_and_symlink_parent_traversal() {
+    use std::os::unix::fs::symlink;
+
+    let dir = std::env::temp_dir().join(format!(
+        "nox-rt-write-dangling-{}-{}",
+        std::process::id(),
+        line!()
+    ));
+    let allowed = dir.join("allowed");
+    let outside = dir.join("outside");
+    let outside_sub = outside.join("sub");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&outside_sub).unwrap();
+
+    let dangling = allowed.join("dangling.txt");
+    let outside_target = outside.join("escaped.txt");
+    symlink(&outside_target, &dangling).unwrap();
+
+    let dir_link = allowed.join("dir_link");
+    symlink(&outside_sub, &dir_link).unwrap();
+    let traversal = dir_link.join("../escaped2.txt");
+
+    let mut runtime = Runtime::with_permissions(
+        RuntimePermissions::none().allow_filesystem_write_under(&allowed),
+    );
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+
+    for (label, target) in [("dangling", &dangling), ("traversal", &traversal)] {
+        let err = runtime
+            .eval(&format!(
+                r#"import "std/fs.nox" as fs; fs.write_text("{}", "pwned");"#,
+                target.display()
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, "permission.denied", "{label}: {err}");
+    }
+    assert!(!outside_target.exists());
+    assert!(!outside.join("escaped2.txt").exists());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn toml_and_yaml_stdlib_reject_deep_nesting_with_result_err() {
+    let mut runtime = Runtime::new();
+    runtime.set_import_base(std::env::temp_dir(), Vec::new());
+
+    let deep_toml = format!("value = {}{}", "[".repeat(140), "]".repeat(140));
+    let deep_yaml_inline = format!("value: {}{}", "[".repeat(140), "]".repeat(140));
+    let mut deep_yaml_block = String::new();
+    for depth in 0..140 {
+        deep_yaml_block.push_str(&format!("{}k{depth}:\\n", " ".repeat(depth)));
+    }
+    deep_yaml_block.push_str(&format!("{}1", " ".repeat(140)));
+
+    let toml_err = runtime
+        .eval(&format!(
+            r#"
+            import "std/toml.nox" as toml;
+            match (toml.parse("{deep_toml}")) {{
+                ok(_) => {{ "ok"; }}
+                err(msg) => {{ msg; }}
+            }}
+            "#
+        ))
+        .unwrap();
+    assert!(
+        toml_err.to_string().contains("nesting limit exceeded"),
+        "{toml_err}"
+    );
+
+    for source in [deep_yaml_inline, deep_yaml_block] {
+        let yaml_err = runtime
+            .eval(&format!(
+                r#"
+                import "std/yaml.nox" as yaml;
+                match (yaml.parse("{source}")) {{
+                    ok(_) => {{ "ok"; }}
+                    err(msg) => {{ msg; }}
+                }}
+                "#
+            ))
+            .unwrap();
+        assert!(
+            yaml_err.to_string().contains("nesting limit exceeded"),
+            "{yaml_err}"
+        );
+    }
+}
+
+#[test]
+fn external_dependency_verifies_hash_once_across_multiple_submodules() {
+    let dep = ExternalModuleDependency {
+        name: "pkg".to_string(),
+        cache_path: PathBuf::from("/nonexistent/cache"),
+        resolved: "0".repeat(40),
+        content_hash: format!("sha256:{}", "0".repeat(64)),
+        verified: Rc::new(Cell::new(true)),
+    };
+    assert!(verify_external_module_hash(&dep).is_ok());
+
+    dep.verified.set(false);
+    let err = verify_external_module_hash(&dep).unwrap_err();
+    assert_eq!(err.code, "module.cache-corrupt");
+}

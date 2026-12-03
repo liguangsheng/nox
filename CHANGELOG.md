@@ -6,6 +6,13 @@
 
 ## [未发布]
 
+- 修复：打印 `IndexAssign` 容器时保留后缀分组并在格式化写回前核对 AST 等价；`Parser` 的 `await`、类型、模式、赋值与 `else if` 链补齐深度上限。
+- 修复：`GcHeap` 在垃圾回收与配额检查时回收孤立的可变容器强引用环；`to_int` 拒绝舍入为 `2^63` 的越界 `float`。
+- 修复：`std/toml` 和 `std/yaml` 限制嵌套深度。配置写入白名单时，文件写入使用校验后的路径，拒绝悬空或指向白名单外的符号链接。LSP 拒绝改名为关键字或已有绑定名。
+- 兼容性：`crates/nox_core/include/nox_core.h` 补齐 `NOX_CORE_VALUE_TASK = 14`，全部 `extern "C"` 入口加入 panic 捕获边界。
+- 性能与文档：同一外部依赖的多个子模块导入在同次检查/运行周期内复用哈希校验；同步 `README` 与手册中 `RuntimePermissions::cli()` 的只读权限说明。
+- 发布：仓库根目录新增 `LICENSE`，主目标 CLI 与 Embed 发布包均纳入 `LICENSE`、README 与 `CHANGELOG`；`.github/workflows/ci.yml` 纳入 `release-gate.sh` 与 `local-dist-smoke.sh`，`release-cutover-check.sh` 与 `release-audit.sh --published` 绑定 `nox-smoke-<tag>.json` 冒烟记录。
+
 - 修复：打印循环引用时显示 `<cycle>`；`json.to_json` 返回诊断。两种输出都限制遍历深度和节点数。
 - 修复：CLI 和 LSP 格式化保留 `await` 结果上的后缀操作分组。
 - 工具：`nox run` 实时写出 `print_err`；DAP 停止和断开时先尝试排空已写入管道的输出。

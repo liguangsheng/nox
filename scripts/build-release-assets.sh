@@ -16,9 +16,9 @@ set -eu
 #   CLI_ONLY_TARGET_TRIPLES="x86_64-unknown-linux-musl" scripts/...
 #
 # Output: four files per target under $NOX_RELEASE_ASSET_DIR (default /tmp/nox-release-assets-<tag>):
-#   nox-cli-<tag>-<triple>.tar.gz       (bin/nox + examples/ minus embed/)
+#   nox-cli-<tag>-<triple>.tar.gz       (bin/nox + examples/ minus embed/ + LICENSE/README/CHANGELOG)
 #   nox-cli-<tag>-<triple>.sha256
-#   nox-embed-<tag>-<triple>.tar.gz     (lib + include + embed/c_embedding.c + README/CHANGELOG)
+#   nox-embed-<tag>-<triple>.tar.gz     (lib + include + embed/c_embedding.c + LICENSE/README/CHANGELOG)
 #   nox-embed-<tag>-<triple>.sha256
 # CLI_ONLY_TARGET_TRIPLES builds only nox-cli tarballs for targets whose C ABI
 # dynamic library is not part of the formal binary SDK commitment yet.
@@ -96,7 +96,9 @@ fi
 
 DIST=${NOX_RELEASE_ASSET_DIR:-${NOX_DIST_DIR:-"/tmp/nox-release-assets-$TAG"}}
 BUILD_RECORD="nox-build-$TAG.json"
+SMOKE_RECORD="nox-smoke-$TAG.json"
 require_absent_release_file "$DIST/$BUILD_RECORD"
+require_absent_release_file "$DIST/$SMOKE_RECORD"
 for target do
     base="$DIST/nox-cli-$TAG-$target"
     require_absent_release_file "$base.tar.gz"
@@ -125,6 +127,22 @@ trap 'exit 1' HUP INT TERM
 WORKTREE=$(mktemp -d "${TMPDIR:-/tmp}/nox-release-build.XXXXXX")
 git worktree add --detach "$WORKTREE" "refs/tags/$TAG" >/dev/null
 
+package_cli_asset() {
+    cli_name="nox-cli-$TAG-$1"
+    cli_dir="$STAGE/$cli_name"
+    mkdir -p "$cli_dir/bin" "$cli_dir/examples"
+    cp "$2/nox" "$cli_dir/bin/nox"
+    tar -cf "$STAGE/examples.tar" --exclude='./embed' -C "$WORKTREE/examples" .
+    tar -xf "$STAGE/examples.tar" -C "$cli_dir/examples"
+    cp "$WORKTREE/LICENSE" "$cli_dir/LICENSE"
+    cp "$WORKTREE/README.md" "$cli_dir/README.md"
+    cp "$WORKTREE/README_zh_CN.md" "$cli_dir/README_zh_CN.md"
+    cp "$WORKTREE/CHANGELOG.md" "$cli_dir/CHANGELOG.md"
+    (cd "$STAGE" && tar czf "$cli_name.tar.gz" "$cli_name")
+    (cd "$STAGE" && sha256sum "$cli_name.tar.gz" > "$cli_name.sha256")
+    rm -rf "$cli_dir"
+}
+
 printf 'build-release-assets: building %s at %s\n' "$TAG" "$WORKTREE"
 for TARGET_TRIPLE in $TARGET_TRIPLES; do
     printf 'build-release-assets: target %s\n' "$TARGET_TRIPLE"
@@ -145,12 +163,7 @@ for TARGET_TRIPLE in $TARGET_TRIPLES; do
         exit 1
     fi
 
-    CLI_NAME="nox-cli-$TAG-$TARGET_TRIPLE"
-    CLI_DIR="$STAGE/$CLI_NAME"
-    mkdir -p "$CLI_DIR/bin" "$CLI_DIR/examples"
-    cp "$BUILD_DIR/nox" "$CLI_DIR/bin/nox"
-    tar -cf "$STAGE/examples.tar" --exclude='./embed' -C "$WORKTREE/examples" .
-    tar -xf "$STAGE/examples.tar" -C "$CLI_DIR/examples"
+    package_cli_asset "$TARGET_TRIPLE" "$BUILD_DIR"
 
     EMBED_NAME="nox-embed-$TAG-$TARGET_TRIPLE"
     EMBED_DIR="$STAGE/$EMBED_NAME"
@@ -158,16 +171,15 @@ for TARGET_TRIPLE in $TARGET_TRIPLES; do
     cp "$LIB" "$EMBED_DIR/lib/$(basename "$LIB")"
     cp "$WORKTREE/crates/nox_core/include/nox_core.h" "$EMBED_DIR/include/nox_core.h"
     cp "$WORKTREE/examples/embed/c_embedding.c" "$EMBED_DIR/examples/embed/c_embedding.c"
+    cp "$WORKTREE/LICENSE" "$EMBED_DIR/LICENSE"
     cp "$WORKTREE/README.md" "$EMBED_DIR/README.md"
     cp "$WORKTREE/README_zh_CN.md" "$EMBED_DIR/README_zh_CN.md"
     cp "$WORKTREE/CHANGELOG.md" "$EMBED_DIR/CHANGELOG.md"
 
-    (cd "$STAGE" && tar czf "$CLI_NAME.tar.gz" "$CLI_NAME")
     (cd "$STAGE" && tar czf "$EMBED_NAME.tar.gz" "$EMBED_NAME")
-    (cd "$STAGE" && sha256sum "$CLI_NAME.tar.gz" > "$CLI_NAME.sha256")
     (cd "$STAGE" && sha256sum "$EMBED_NAME.tar.gz" > "$EMBED_NAME.sha256")
 
-    rm -rf "$CLI_DIR" "$EMBED_DIR"
+    rm -rf "$EMBED_DIR"
 done
 
 for TARGET_TRIPLE in $CLI_ONLY_TARGET_TRIPLES; do
@@ -175,19 +187,7 @@ for TARGET_TRIPLE in $CLI_ONLY_TARGET_TRIPLES; do
     (cd "$WORKTREE" && cargo build --release --target "$TARGET_TRIPLE" -p nox >/dev/null)
     BUILD_DIR="$WORKTREE/target/$TARGET_TRIPLE/release"
 
-    CLI_NAME="nox-cli-$TAG-$TARGET_TRIPLE"
-    CLI_DIR="$STAGE/$CLI_NAME"
-    mkdir -p "$CLI_DIR/bin" "$CLI_DIR/examples"
-    cp "$BUILD_DIR/nox" "$CLI_DIR/bin/nox"
-    tar -cf "$STAGE/examples.tar" --exclude='./embed' -C "$WORKTREE/examples" .
-    tar -xf "$STAGE/examples.tar" -C "$CLI_DIR/examples"
-    cp "$WORKTREE/README.md" "$CLI_DIR/README.md"
-    cp "$WORKTREE/README_zh_CN.md" "$CLI_DIR/README_zh_CN.md"
-    cp "$WORKTREE/CHANGELOG.md" "$CLI_DIR/CHANGELOG.md"
-
-    (cd "$STAGE" && tar czf "$CLI_NAME.tar.gz" "$CLI_NAME")
-    (cd "$STAGE" && sha256sum "$CLI_NAME.tar.gz" > "$CLI_NAME.sha256")
-    rm -rf "$CLI_DIR"
+    package_cli_asset "$TARGET_TRIPLE" "$BUILD_DIR"
 done
 
 set +f

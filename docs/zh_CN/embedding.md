@@ -378,7 +378,7 @@ C ABI 位于 `crates/nox_core/include/nox_core.h`。当前边界刻意保守：
 | 表面 | 当前 ABI | Ownership / 生命周期 | 稳定性要求 |
 | --- | --- | --- | --- |
 | `NoxCoreStatus` | `OK=0`、`NULL_POINTER=1`、`INVALID_UTF8=2`、`ERROR=3` | 按值返回，无 ownership。 | 现有数值不可重排或复用；只能在末尾追加。 |
-| `NoxCoreValueKind` | `NULL=0`、`BOOL=1`、`INT=2`、`FLOAT=3`、`STRING=4`、`FUNCTION=5`、`ARRAY=6`、`MAP=7`、`RECORD=8`、`OPTION=9`、`RESULT=10`、`JSON=11`、`TUPLE=12`、`ENUM=13` | 按值传递；`JSON` 通过 `string_value` 暴露序列化 JSON 文本，按 string ownership 释放。`TUPLE` 与 `ENUM` 当前只报告 kind，不暴露 C 读取 handle。 | 现有数值不可重排或复用；新增 kind 只能末尾追加并补转换测试。 |
+| `NoxCoreValueKind` | `NULL=0`、`BOOL=1`、`INT=2`、`FLOAT=3`、`STRING=4`、`FUNCTION=5`、`ARRAY=6`、`MAP=7`、`RECORD=8`、`OPTION=9`、`RESULT=10`、`JSON=11`、`TUPLE=12`、`ENUM=13`、`TASK=14` | 按值传递；`JSON` 通过 `string_value` 暴露序列化 JSON 文本，按 string ownership 释放。`TUPLE`、`ENUM` 与 `TASK`（如作为容器元素读出时）只报告 kind，不暴露 C 读取 handle。 | 现有数值不可重排或复用；新增 kind 只能末尾追加并补转换测试。 |
 | `NoxCoreValue` | `repr(C)` value carrier，包含 scalar 字段、owned string pointer 和 owned compound handle pointer。 | `STRING` 的 `string_value` 用 `nox_core_string_free` 释放一次；compound handle 用匹配的 `*_free` 释放一次；scalar 无需释放。 | 字段顺序、字段类型和已有 kind 的 ownership 不可静默改变。 |
 | `NoxCoreEngine` | opaque engine handle。 | `nox_core_engine_new` 创建，`nox_core_engine_free` 释放一次；释放后所有 engine 相关 pointer 失效。 | 已有 engine 函数签名、null pointer 返回规则和 last_error 行为不可静默改变。 |
 | array/map/record/option/result handle | opaque read-only owning handle。 | 每个 handle 由 eval 或读取函数返回给宿主，宿主用对应 free 函数释放；读取返回的新 `NoxCoreValue` 按自身 kind 的 ownership 规则处理。 | handle 只读；不得要求宿主理解内部 layout。tuple/enum 暂无 C 读取 handle，只通过 `NoxCoreValueKind` 暴露类型。 |

@@ -248,6 +248,7 @@ fn c_abi_enum_values_are_stable() {
     assert_eq!(NoxCoreValueKind::Json as i32, 11);
     assert_eq!(NoxCoreValueKind::Tuple as i32, 12);
     assert_eq!(NoxCoreValueKind::Enum as i32, 13);
+    assert_eq!(NoxCoreValueKind::Task as i32, 14);
 }
 
 #[test]
@@ -1803,4 +1804,70 @@ fn c_abi_option_and_result_handles_keep_nested_heap_values_until_freed() {
     unsafe { nox_core_result_free(result.result_handle) };
     engine.engine.collect_garbage();
     assert_eq!(engine.engine.heap_object_count(), 0);
+}
+
+#[test]
+fn c_abi_reports_task_kind_inside_container_and_catches_host_panic() {
+    let mut engine = c_engine();
+    let source = std::ffi::CString::new(
+        r#"
+        async fn work() -> int {
+            return 7;
+        }
+        [work()];
+        "#,
+    )
+    .unwrap();
+    let mut array = NoxCoreValue::default();
+    let status = unsafe { nox_core_engine_eval(&mut engine, source.as_ptr(), &mut array) };
+    assert_eq!(status, NoxCoreStatus::Ok);
+    assert_eq!(array.kind, NoxCoreValueKind::Array);
+
+    let mut elem = NoxCoreValue::default();
+    let status = unsafe { nox_core_array_get(array.array_handle, 0, &mut elem) };
+    assert_eq!(status, NoxCoreStatus::Ok);
+    assert_eq!(elem.kind, NoxCoreValueKind::Task);
+    unsafe { nox_core_array_free(array.array_handle) };
+
+    engine
+        .engine
+        .register_host_function(HostFunctionBuilder::new("boom", Type::Int), |_| {
+            panic!("test panic")
+        })
+        .unwrap();
+    let panic_src = std::ffi::CString::new("boom();").unwrap();
+    let mut out = NoxCoreValue::default();
+    let status = unsafe { nox_core_engine_eval(&mut engine, panic_src.as_ptr(), &mut out) };
+    assert_eq!(status, NoxCoreStatus::Error);
+    let err = unsafe { CStr::from_ptr(nox_core_engine_last_error(&engine)) }
+        .to_str()
+        .unwrap();
+    assert!(err.contains("host callback panicked"), "{err}");
+}
+
+#[test]
+fn collect_garbage_reclaims_unreachable_container_cycles_while_keeping_live_ones() {
+    let mut engine = Engine::new();
+    let live = engine
+        .eval(
+            r#"
+            record Node { links: map[str, Node], }
+            fn make_cycle() -> Node {
+                let links: map[str, Node] = {};
+                let node: Node = Node { links: links };
+                links["self"] = node;
+                return node;
+            }
+            make_cycle();
+            make_cycle();
+            make_cycle();
+            "#,
+        )
+        .unwrap();
+    assert!(engine.heap_object_count() >= 6);
+    engine.collect_garbage();
+    assert_eq!(engine.heap_object_count(), 2);
+    drop(live);
+    engine.collect_garbage();
+    assert_eq!(engine.heap_object_count(), 0);
 }

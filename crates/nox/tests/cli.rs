@@ -3831,7 +3831,7 @@ fn run_prints_a_bounded_representation_of_a_back_reference() {
 }
 
 #[test]
-fn fmt_write_and_lsp_preserve_await_postfix_groups() {
+fn fmt_write_and_lsp_preserve_postfix_groups() {
     let source = r#"
     async fn rows()->[int]{return [21,22];}
     async fn load(flag:bool)->result[int,str]{
@@ -3841,11 +3841,15 @@ fn fmt_write_and_lsp_preserve_await_postfix_groups() {
     async fn report(flag:bool)->result[int,str]{
         let value:int=(await load(flag))?;
         print("${value}");
+        (await rows())[0]=value;
         return ok(value);
     }
     let yes:task[result[int,str]]=report(true);
     let no:task[result[int,str]]=report(false);
-    42;
+    let a:[int]=[0];
+    let b:[int]=[0];
+    (a=b)[0]=42;
+    b[0];
     "#;
     let dir = std::env::temp_dir().join(format!("nox-fmt-await-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -3866,6 +3870,11 @@ fn fmt_write_and_lsp_preserve_await_postfix_groups() {
     assert_ne!(formatted, source);
     assert!(formatted.contains("(await load(flag))?"), "{formatted}");
     assert!(formatted.contains("(await rows())[1]"), "{formatted}");
+    assert!(
+        formatted.contains("(await rows())[0] = value;"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("(a = b)[0] = 42;"), "{formatted}");
     assert!(
         lsp.contains(&format!("\"newText\":\"{}\"", json_escape(&formatted))),
         "{lsp}"
@@ -6893,6 +6902,67 @@ fn lsp_rename_rejects_shadowed_current_file_symbol() {
 }
 
 #[test]
+fn lsp_rename_rejects_keyword_and_colliding_target_names() {
+    let source = "fn answer() -> int {\n    return 42;\n}\n\nfn helper(param_x: int) -> int {\n    let local_y: int = answer();\n    for loop_i in 0..1 {\n        local_y = local_y + loop_i;\n    }\n    return local_y + param_x;\n}\n";
+    let def_offset = source.find("answer").unwrap() + 1;
+    let (line, character) = lsp_position(source, def_offset);
+    let input = [
+        lsp_frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///rename-collide.nox","languageId":"nox","version":1,"text":"{}"}}}}}}"#,
+            json_escape(source)
+        )),
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"file:///rename-collide.nox"}},"position":{{"line":{line},"character":{character}}},"newName":"fn"}}}}"#
+        )),
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"file:///rename-collide.nox"}},"position":{{"line":{line},"character":{character}}},"newName":"param_x"}}}}"#
+        )),
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"file:///rename-collide.nox"}},"position":{{"line":{line},"character":{character}}},"newName":"local_y"}}}}"#
+        )),
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"file:///rename-collide.nox"}},"position":{{"line":{line},"character":{character}}},"newName":"loop_i"}}}}"#
+        )),
+        lsp_frame(&format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"file:///rename-collide.nox"}},"position":{{"line":{line},"character":{character}}},"newName":"fresh_name"}}}}"#
+        )),
+        lsp_frame(r#"{"jsonrpc":"2.0","id":7,"method":"shutdown","params":null}"#),
+        lsp_frame(r#"{"jsonrpc":"2.0","method":"exit","params":null}"#),
+    ]
+    .join("");
+
+    let mut child = nox_command()
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for id in [2, 3, 4, 5] {
+        assert!(
+            stdout.contains(&format!("\"id\":{id},\"result\":null")),
+            "expected id {id} collision rejection: {stdout}"
+        );
+    }
+    assert!(
+        stdout.contains("\"id\":6,\"result\":{\"changes\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"newText\":\"fresh_name\""), "{stdout}");
+}
+
+#[test]
 fn lsp_code_action_returns_source_action() {
     let source = "let answer: int = 42;\nanswer;\n";
     let input = [
@@ -8016,7 +8086,7 @@ fn trace_ndjson_emits_stdin_and_filesystem_io_events() {
     fs::write(
         &read_path,
         format!(
-            "import \"std/fs.nox\" as fs;\nimport \"std/process.nox\" as process;\nlet input: str = process.read_stdin();\nlet data: str = read_text(\"{data}\");\nlet tried: result[str, str] = fs.try_read_text(\"{data}\");\nlet binary: result[[int], str] = fs.read_binary(\"{data}\");\nlet listed: result[[str], str] = fs.list_dir(\"{dir}\");\nlet canonical: result[str, str] = fs.canonicalize(\"{data}\");\nprint(input + data);\n",
+            "import \"std/fs.nox\" as fs;\nimport \"std/process.nox\" as process;\nlet input: str = process.read_stdin();\nlet data: str = read_text(\"{data}\");\nlet tried: result[str, str] = fs.try_read_text(\"{data}\");\nlet binary: result[[int], str] = fs.read_binary(\"{data}\");\nlet listed: result[[str], str] = fs.list_dir(\"{dir}\");\nlet canonical: result[str, str] = fs.canonicalize(\"{data}\");\nexists(\"{data}\");\nfs.exists(\"{data}\");\nprint(input + data);\n",
             data = data_path.display(),
             dir = dir.display()
         ),
@@ -8041,6 +8111,7 @@ fn trace_ndjson_emits_stdin_and_filesystem_io_events() {
     assert!(read_stdout.contains("\"operation\":\"read_binary\""));
     assert!(read_stdout.contains("\"operation\":\"list_dir\""));
     assert!(read_stdout.contains("\"operation\":\"canonicalize\""));
+    assert_eq!(read_stdout.matches("\"operation\":\"exists\"").count(), 1);
     assert!(read_stdout.contains("\"status\":\"ok\""));
     assert!(read_stdout.contains("\"bytes\":3"));
 

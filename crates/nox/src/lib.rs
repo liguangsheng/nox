@@ -41,6 +41,7 @@ pub(crate) struct ExternalModuleDependency {
     cache_path: PathBuf,
     resolved: String,
     content_hash: String,
+    verified: Rc<Cell<bool>>,
 }
 
 #[derive(Default)]
@@ -371,353 +372,86 @@ pub(crate) fn install_lsp_stdlib(session: &mut nox_core::Session) {
             |_| Ok(Value::array(Type::Str, Vec::new())),
         )
         .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("read_text", Type::Str)
-                .param("path", Type::Str)
-                .docstring("Read a UTF-8 text file through the host filesystem boundary.")
-                .capability("filesystem"),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_read_text", Type::Str).param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_fs_try_read_text",
-                Type::Result {
-                    ok: Box::new(Type::Str),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("exists", Type::Bool).param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_exists", Type::Bool).param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_is_file", Type::Bool).param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_is_dir", Type::Bool).param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_fs_list_dir",
-                Type::Result {
-                    ok: Box::new(Type::Array(Box::new(Type::Str))),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("write_text", Type::Null)
-                .param("path", Type::Str)
-                .param("text", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_write_text", Type::Null)
-                .param("path", Type::Str)
-                .param("contents", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_fs_read_binary",
-                Type::Result {
-                    ok: Box::new(Type::Array(Box::new(Type::Int))),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_fs_write_binary",
-                Type::Result {
-                    ok: Box::new(Type::Null),
-                    err: Box::new(Type::Str),
-                },
-            )
+    let stub = |_: &[Value]| {
+        Err(Diagnostic::new(
+            "LSP stdlib stubs are only available for static analysis",
+            Span { start: 0, end: 0 },
+        ))
+    };
+    let str_arr = Type::Array(Box::new(Type::Str));
+    let int_arr = Type::Array(Box::new(Type::Int));
+    let str_res = Type::Result {
+        ok: Box::new(Type::Str),
+        err: Box::new(Type::Str),
+    };
+    let str_arr_res = Type::Result {
+        ok: Box::new(str_arr.clone()),
+        err: Box::new(Type::Str),
+    };
+    let int_arr_res = Type::Result {
+        ok: Box::new(int_arr.clone()),
+        err: Box::new(Type::Str),
+    };
+    let null_res = Type::Result {
+        ok: Box::new(Type::Null),
+        err: Box::new(Type::Str),
+    };
+    for builder in [
+        HostFunctionBuilder::new("read_text", Type::Str)
             .param("path", Type::Str)
-            .param("bytes", Type::Array(Box::new(Type::Int))),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_fs_canonicalize",
-                Type::Result {
-                    ok: Box::new(Type::Str),
-                    err: Box::new(Type::Str),
-                },
-            )
+            .docstring("Read a UTF-8 text file through the host filesystem boundary.")
+            .capability("filesystem"),
+        HostFunctionBuilder::new("__nox_std_fs_read_text", Type::Str).param("path", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_try_read_text", str_res.clone())
             .param("path", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("env_get", Type::Str).param("name", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_env_get", Type::Str).param("name", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_env_try_get", Type::Option(Box::new(Type::Str)))
-                .param("name", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("env_list", Type::Map(Box::new(Type::Str))),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_env_list", Type::Map(Box::new(Type::Str))),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("sleep_ms", Type::Null).param("ms", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_sleep_ms", Type::Null).param("ms", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
+        HostFunctionBuilder::new("exists", Type::Bool).param("path", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_exists", Type::Bool).param("path", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_is_file", Type::Bool).param("path", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_is_dir", Type::Bool).param("path", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_list_dir", str_arr_res).param("path", Type::Str),
+        HostFunctionBuilder::new("write_text", Type::Null)
+            .param("path", Type::Str)
+            .param("text", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_write_text", Type::Null)
+            .param("path", Type::Str)
+            .param("contents", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_read_binary", int_arr_res).param("path", Type::Str),
+        HostFunctionBuilder::new("__nox_std_fs_write_binary", null_res)
+            .param("path", Type::Str)
+            .param("bytes", int_arr),
+        HostFunctionBuilder::new("__nox_std_fs_canonicalize", str_res).param("path", Type::Str),
+        HostFunctionBuilder::new("env_get", Type::Str).param("name", Type::Str),
+        HostFunctionBuilder::new("__nox_std_env_get", Type::Str).param("name", Type::Str),
+        HostFunctionBuilder::new("__nox_std_env_try_get", Type::Option(Box::new(Type::Str)))
+            .param("name", Type::Str),
+        HostFunctionBuilder::new("env_list", Type::Map(Box::new(Type::Str))),
+        HostFunctionBuilder::new("__nox_std_env_list", Type::Map(Box::new(Type::Str))),
+        HostFunctionBuilder::new("sleep_ms", Type::Null).param("ms", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_sleep_ms", Type::Null).param("ms", Type::Int),
+    ] {
+        engine
+            .register_host_function(builder, stub)
+            .expect("stdlib function registration is static");
+    }
     register_time_analysis_stubs(engine);
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("tcp_connect", Type::Bool)
-                .param("host", Type::Str)
-                .param("port", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("task_sleep_ms", Type::Int).param("ms", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("task_sleep", Type::Task(Box::new(Type::Null)))
-                .param("ms", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("task_ready", Type::Bool).param("id", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("task_cancel", Type::Null).param("id", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("task_join", Type::Bool)
-                .param("id", Type::Int)
-                .param("timeout_ms", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("task_pending_count", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
+    for builder in [
+        HostFunctionBuilder::new("tcp_connect", Type::Bool)
+            .param("host", Type::Str)
+            .param("port", Type::Int),
+        HostFunctionBuilder::new("task_sleep_ms", Type::Int).param("ms", Type::Int),
+        HostFunctionBuilder::new("task_sleep", Type::Task(Box::new(Type::Null)))
+            .param("ms", Type::Int),
+        HostFunctionBuilder::new("task_ready", Type::Bool).param("id", Type::Int),
+        HostFunctionBuilder::new("task_cancel", Type::Null).param("id", Type::Int),
+        HostFunctionBuilder::new("task_join", Type::Bool)
+            .param("id", Type::Int)
+            .param("timeout_ms", Type::Int),
+        HostFunctionBuilder::new("task_pending_count", Type::Int),
+    ] {
+        engine
+            .register_host_function(builder, stub)
+            .expect("stdlib function registration is static");
+    }
 }
 
 #[derive(Default)]
@@ -1303,6 +1037,7 @@ pub(crate) fn external_modules_for_manifest(
             cache_path: cache_dir.join(dependency.cache_key),
             resolved: dependency.resolved,
             content_hash: dependency.content_hash,
+            verified: Rc::new(Cell::new(false)),
         })
         .collect())
 }
@@ -1390,6 +1125,9 @@ fn validate_external_module_path(specifier: &str, module_path: &str) -> Result<(
 }
 
 fn verify_external_module_hash(dependency: &ExternalModuleDependency) -> Result<(), Diagnostic> {
+    if dependency.verified.get() {
+        return Ok(());
+    }
     let archive = run_git_capture(
         &[
             "--git-dir",
@@ -1421,6 +1159,7 @@ fn verify_external_module_hash(dependency: &ExternalModuleDependency) -> Result<
         )
         .with_code("module.hash-mismatch"));
     }
+    dependency.verified.set(true);
     Ok(())
 }
 
@@ -1533,29 +1272,129 @@ fn normalize_runtime_path(path: &Path) -> Result<PathBuf, Diagnostic> {
             })?
             .join(path)
     };
-    Ok(normalize_missing_path(&absolute))
+    normalize_missing_path(&absolute)
 }
 
-fn normalize_missing_path(path: &Path) -> PathBuf {
-    let lexical = normalize_lexical(path);
-    let mut probe = lexical.as_path();
-    let mut suffix = Vec::new();
-
-    loop {
-        if let Ok(mut canonical) = fs::canonicalize(probe) {
-            for component in suffix.iter().rev() {
-                canonical.push(component);
+#[inline(never)]
+fn normalize_missing_path(path: &Path) -> Result<PathBuf, Diagnostic> {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+            std::path::Component::RootDir => resolved.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
             }
-            return normalize_lexical(&canonical);
+            std::path::Component::Normal(part) => {
+                resolved.push(part);
+                match fs::symlink_metadata(&resolved) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        resolved = fs::canonicalize(&resolved).map_err(|_| {
+                            permission_denied(format!(
+                                "filesystem access denied for '{}' through unresolved symlink",
+                                path.display()
+                            ))
+                        })?;
+                    }
+                    Ok(_) => {
+                        if let Ok(canonical) = fs::canonicalize(&resolved) {
+                            resolved = canonical;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
         }
-        let Some(name) = probe.file_name() else {
-            return lexical;
-        };
-        suffix.push(name.to_os_string());
-        let Some(parent) = probe.parent() else {
-            return lexical;
-        };
-        probe = parent;
+    }
+    Ok(resolved)
+}
+
+#[inline(never)]
+fn write_filesystem_bytes(
+    path: &Path,
+    roots: &[PathBuf],
+    bytes: &[u8],
+) -> Result<Result<(), io::Error>, Diagnostic> {
+    use std::io::Write as _;
+
+    check_filesystem_write(path, roots)?;
+    if roots.is_empty() {
+        return Ok(fs::write(path, bytes));
+    }
+
+    let canonical_roots = roots
+        .iter()
+        .map(|root| normalize_existing_root(root))
+        .collect::<Result<Vec<_>, _>>()?;
+    let resolved = normalize_runtime_path(path)?;
+    if !canonical_roots
+        .iter()
+        .any(|root| resolved.starts_with(root))
+    {
+        return Err(permission_denied(format!(
+            "filesystem write permission denied for '{}'",
+            path.display()
+        )));
+    }
+
+    match fs::symlink_metadata(&resolved) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(permission_denied(format!(
+                    "filesystem write permission denied for '{}' through symlink",
+                    path.display()
+                )));
+            }
+            let canonical = fs::canonicalize(&resolved).map_err(|_| {
+                permission_denied(format!(
+                    "filesystem write permission denied for '{}'",
+                    path.display()
+                ))
+            })?;
+            if !canonical_roots
+                .iter()
+                .any(|root| canonical.starts_with(root))
+            {
+                return Err(permission_denied(format!(
+                    "filesystem write permission denied for '{}'",
+                    path.display()
+                )));
+            }
+            Ok(fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&canonical)
+                .and_then(|mut file| file.write_all(bytes)))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let Some(file_name) = resolved.file_name().map(|name| name.to_os_string()) else {
+                return Err(invalid_path(path));
+            };
+            let Some(parent) = resolved.parent() else {
+                return Err(invalid_path(path));
+            };
+            let canonical_parent = match fs::canonicalize(parent) {
+                Ok(parent) => parent,
+                Err(parent_err) => return Ok(Err(parent_err)),
+            };
+            let final_path = canonical_parent.join(file_name);
+            if !canonical_roots
+                .iter()
+                .any(|root| final_path.starts_with(root))
+            {
+                return Err(permission_denied(format!(
+                    "filesystem write permission denied for '{}'",
+                    path.display()
+                )));
+            }
+            Ok(fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&final_path)
+                .and_then(|mut file| file.write_all(bytes)))
+        }
+        Err(err) => Ok(Err(err)),
     }
 }
 
@@ -1833,6 +1672,293 @@ struct StdModuleAliasContext {
     runtime_trace_events: Option<Rc<RefCell<Option<Vec<RuntimeTraceEvent>>>>>,
 }
 
+fn register_fs_read_text_fn(
+    engine: &mut Engine,
+    builder: HostFunctionBuilder,
+    filesystem_read_allowed: bool,
+    filesystem_read_roots: Vec<PathBuf>,
+    mock_filesystem: Option<MockFilesystemHandle>,
+    trace_events: Option<Rc<RefCell<Option<Vec<RuntimeTraceEvent>>>>>,
+) {
+    engine
+        .register_host_function(builder, move |args| {
+            if !filesystem_read_allowed {
+                if let Some(events) = &trace_events {
+                    push_filesystem_trace_event(events, "read_text", None, false, None, None, None);
+                }
+                return Err(call_capability_required("filesystem", "read_text"));
+            }
+            match args {
+                [Value::String(path)] => {
+                    let result = read_text_with_mock(
+                        path.as_ref(),
+                        &filesystem_read_roots,
+                        mock_filesystem.as_ref(),
+                    );
+                    if let Some(events) = &trace_events {
+                        let (status, bytes) = match &result {
+                            Ok(Value::String(contents)) => {
+                                ("ok", Some(contents.as_ref().len() as u64))
+                            }
+                            Ok(_) => ("ok", None),
+                            Err(_) => ("error", None),
+                        };
+                        push_filesystem_trace_event(
+                            events,
+                            "read_text",
+                            Some(path.as_ref()),
+                            true,
+                            Some(status),
+                            bytes,
+                            None,
+                        );
+                    }
+                    result
+                }
+                _ => unreachable!("static checker guarantees read_text argument type"),
+            }
+        })
+        .expect("stdlib function registration is static");
+}
+
+fn register_fs_write_text_fn(
+    engine: &mut Engine,
+    builder: HostFunctionBuilder,
+    filesystem_write_allowed: bool,
+    filesystem_write_roots: Vec<PathBuf>,
+    mock_filesystem: Option<MockFilesystemHandle>,
+    trace_events: Option<Rc<RefCell<Option<Vec<RuntimeTraceEvent>>>>>,
+) {
+    engine
+        .register_host_function(builder, move |args| {
+            if !filesystem_write_allowed {
+                if let Some(events) = &trace_events {
+                    push_filesystem_trace_event(
+                        events,
+                        "write_text",
+                        None,
+                        false,
+                        None,
+                        None,
+                        None,
+                    );
+                }
+                return Err(call_capability_required("filesystem write", "write_text"));
+            }
+            match args {
+                [Value::String(path), Value::String(contents)] => {
+                    let path_ref = Path::new(path.as_ref());
+                    let result = (|| {
+                        check_filesystem_write(path_ref, &filesystem_write_roots)?;
+                        if write_mock_file(
+                            path_ref,
+                            contents.as_ref().as_bytes(),
+                            mock_filesystem.as_ref(),
+                        )? {
+                            return Ok(Value::Null);
+                        }
+                        write_filesystem_bytes(
+                            path_ref,
+                            &filesystem_write_roots,
+                            contents.as_ref().as_bytes(),
+                        )?
+                        .map(|_| Value::Null)
+                        .map_err(|err| {
+                            Diagnostic::new(
+                                format!("failed to write '{path}': {err}"),
+                                Span { start: 0, end: 0 },
+                            )
+                        })
+                    })();
+                    if let Some(events) = &trace_events {
+                        push_filesystem_trace_event(
+                            events,
+                            "write_text",
+                            Some(path.as_ref()),
+                            true,
+                            Some(if result.is_ok() { "ok" } else { "error" }),
+                            Some(contents.as_ref().len() as u64),
+                            None,
+                        );
+                    }
+                    result
+                }
+                _ => unreachable!("static checker guarantees write_text argument type"),
+            }
+        })
+        .expect("stdlib function registration is static");
+}
+
+fn register_fs_exists_fn(
+    engine: &mut Engine,
+    builder: HostFunctionBuilder,
+    filesystem_read_allowed: bool,
+    filesystem_read_roots: Vec<PathBuf>,
+    mock_filesystem: Option<MockFilesystemHandle>,
+    trace_events: Option<Rc<RefCell<Option<Vec<RuntimeTraceEvent>>>>>,
+) {
+    engine
+        .register_host_function(builder, move |args| {
+            if !filesystem_read_allowed {
+                if let Some(events) = &trace_events {
+                    push_filesystem_trace_event(events, "exists", None, false, None, None, None);
+                }
+                return Err(call_capability_required("filesystem", "exists"));
+            }
+            match args {
+                [Value::String(path)] => {
+                    let result = fs_exists(
+                        path.as_ref(),
+                        &filesystem_read_roots,
+                        mock_filesystem.as_ref(),
+                    );
+                    if let Some(events) = &trace_events {
+                        let status = if result.is_ok() { "ok" } else { "error" };
+                        push_filesystem_trace_event(
+                            events,
+                            "exists",
+                            Some(path.as_ref()),
+                            true,
+                            Some(status),
+                            None,
+                            None,
+                        );
+                    }
+                    result
+                }
+                _ => unreachable!("static checker guarantees exists argument type"),
+            }
+        })
+        .expect("stdlib function registration is static");
+}
+
+fn register_args_fn(
+    engine: &mut Engine,
+    builder: HostFunctionBuilder,
+    args: Rc<RefCell<Vec<String>>>,
+) {
+    engine
+        .register_host_function(builder, move |_| {
+            let values = args.borrow().iter().cloned().map(Value::string).collect();
+            Ok(Value::array(Type::Str, values))
+        })
+        .expect("stdlib function registration is static");
+}
+
+fn register_env_get_fn(
+    engine: &mut Engine,
+    builder: HostFunctionBuilder,
+    environment_allowed: bool,
+    mock_env: Option<MockEnvHandle>,
+) {
+    engine
+        .register_host_function(builder, move |args| {
+            if !environment_allowed {
+                return Err(call_capability_required("environment", "env_get"));
+            }
+
+            match args {
+                [Value::String(name)] => {
+                    if let Some(handle) = &mock_env {
+                        if let Some(mocks) = handle.borrow().as_ref() {
+                            return match mocks.get(name.as_ref()) {
+                                Some(value) => Ok(Value::string(value.clone())),
+                                None => Err(Diagnostic::new(
+                                    format!(
+                                        "failed to read environment variable '{name}': not present in mock env"
+                                    ),
+                                    Span { start: 0, end: 0 },
+                                )),
+                            };
+                        }
+                    }
+                    env::var(name.as_ref()).map(Value::string).map_err(|err| {
+                        Diagnostic::new(
+                            format!("failed to read environment variable '{name}': {err}"),
+                            Span { start: 0, end: 0 },
+                        )
+                    })
+                }
+                _ => unreachable!("static checker guarantees env_get argument type"),
+            }
+        })
+        .expect("stdlib function registration is static");
+}
+
+fn register_env_list_fn(
+    engine: &mut Engine,
+    builder: HostFunctionBuilder,
+    environment_allowed: bool,
+    mock_env: Option<MockEnvHandle>,
+) {
+    engine
+        .register_host_function(builder, move |_| {
+            if !environment_allowed {
+                return Err(call_capability_required("environment", "env_list"));
+            }
+
+            if let Some(handle) = &mock_env {
+                if let Some(mocks) = handle.borrow().as_ref() {
+                    let entries: BTreeMap<String, Value> = mocks
+                        .iter()
+                        .map(|(k, v)| (k.clone(), Value::string(v.clone())))
+                        .collect();
+                    return Ok(Value::map(Type::Str, entries));
+                }
+            }
+            read_environment_map().map(|entries| Value::map(Type::Str, entries))
+        })
+        .expect("stdlib function registration is static");
+}
+
+fn register_sleep_ms_fn(
+    engine: &mut Engine,
+    builder: HostFunctionBuilder,
+    timers_allowed: bool,
+    trace_events: Option<Rc<RefCell<Option<Vec<RuntimeTraceEvent>>>>>,
+) {
+    engine
+        .register_host_function(builder, move |args| {
+            if !timers_allowed {
+                if let Some(events) = &trace_events {
+                    push_runtime_trace_event(
+                        events,
+                        "timer",
+                        [
+                            ("operation", RuntimeTraceValue::String("sleep".to_string())),
+                            ("allowed", RuntimeTraceValue::Bool(false)),
+                        ],
+                    );
+                }
+                return Err(call_capability_required("timer", "sleep_ms"));
+            }
+
+            match args {
+                [Value::Int(ms)] if *ms >= 0 => {
+                    if let Some(events) = &trace_events {
+                        push_runtime_trace_event(
+                            events,
+                            "timer",
+                            [
+                                ("operation", RuntimeTraceValue::String("sleep".to_string())),
+                                ("allowed", RuntimeTraceValue::Bool(true)),
+                                ("duration_ms", RuntimeTraceValue::Int(*ms)),
+                            ],
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(*ms as u64));
+                    Ok(Value::Null)
+                }
+                [Value::Int(_)] => Err(Diagnostic::new(
+                    "sleep_ms expects a non-negative duration",
+                    Span { start: 0, end: 0 },
+                )),
+                _ => unreachable!("static checker guarantees sleep_ms argument type"),
+            }
+        })
+        .expect("stdlib function registration is static");
+}
+
 fn install_std_module_aliases(
     engine: &mut Engine,
     permissions: &RuntimePermissions,
@@ -1852,60 +1978,14 @@ fn install_std_module_aliases(
     register_collection_stdlib(engine);
     register_path_stdlib(engine);
 
-    let filesystem_read_allowed = permissions.filesystem;
-    let filesystem_read_roots = permissions.filesystem_read_roots.clone();
-    let mock_filesystem_for_read_text = mock_filesystem.clone();
-    let trace_read_text_events = runtime_trace_events.clone();
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_read_text", Type::Str).param("path", Type::Str),
-            move |args| {
-                if !filesystem_read_allowed {
-                    if let Some(events) = &trace_read_text_events {
-                        push_filesystem_trace_event(
-                            events,
-                            "read_text",
-                            None,
-                            false,
-                            None,
-                            None,
-                            None,
-                        );
-                    }
-                    return Err(call_capability_required("filesystem", "read_text"));
-                }
-                match args {
-                    [Value::String(path)] => {
-                        let result = read_text_with_mock(
-                            path.as_ref(),
-                            &filesystem_read_roots,
-                            mock_filesystem_for_read_text.as_ref(),
-                        );
-                        if let Some(events) = &trace_read_text_events {
-                            let (status, bytes) = match &result {
-                                Ok(Value::String(contents)) => {
-                                    ("ok", Some(contents.as_ref().len() as u64))
-                                }
-                                Ok(_) => ("ok", None),
-                                Err(_) => ("error", None),
-                            };
-                            push_filesystem_trace_event(
-                                events,
-                                "read_text",
-                                Some(path.as_ref()),
-                                true,
-                                Some(status),
-                                bytes,
-                                None,
-                            );
-                        }
-                        result
-                    }
-                    _ => unreachable!("static checker guarantees read_text argument type"),
-                }
-            },
-        )
-        .expect("stdlib function registration is static");
+    register_fs_read_text_fn(
+        engine,
+        HostFunctionBuilder::new("__nox_std_fs_read_text", Type::Str).param("path", Type::Str),
+        permissions.filesystem,
+        permissions.filesystem_read_roots.clone(),
+        mock_filesystem.clone(),
+        runtime_trace_events.clone(),
+    );
 
     let filesystem_read_allowed = permissions.filesystem;
     let filesystem_read_roots = permissions.filesystem_read_roots.clone();
@@ -1967,48 +2047,14 @@ fn install_std_module_aliases(
         )
         .expect("stdlib function registration is static");
 
-    let filesystem_read_allowed = permissions.filesystem;
-    let filesystem_read_roots = permissions.filesystem_read_roots.clone();
-    let mock_filesystem_for_exists = mock_filesystem.clone();
-    let trace_exists_events = runtime_trace_events.clone();
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_exists", Type::Bool).param("path", Type::Str),
-            move |args| {
-                if !filesystem_read_allowed {
-                    if let Some(events) = &trace_exists_events {
-                        push_filesystem_trace_event(
-                            events, "exists", None, false, None, None, None,
-                        );
-                    }
-                    return Err(call_capability_required("filesystem", "exists"));
-                }
-                match args {
-                    [Value::String(path)] => {
-                        let result = fs_exists(
-                            path.as_ref(),
-                            &filesystem_read_roots,
-                            mock_filesystem_for_exists.as_ref(),
-                        );
-                        if let Some(events) = &trace_exists_events {
-                            let status = if result.is_ok() { "ok" } else { "error" };
-                            push_filesystem_trace_event(
-                                events,
-                                "exists",
-                                Some(path.as_ref()),
-                                true,
-                                Some(status),
-                                None,
-                                None,
-                            );
-                        }
-                        result
-                    }
-                    _ => unreachable!("static checker guarantees exists argument type"),
-                }
-            },
-        )
-        .expect("stdlib function registration is static");
+    register_fs_exists_fn(
+        engine,
+        HostFunctionBuilder::new("__nox_std_fs_exists", Type::Bool).param("path", Type::Str),
+        permissions.filesystem,
+        permissions.filesystem_read_roots.clone(),
+        mock_filesystem.clone(),
+        runtime_trace_events.clone(),
+    );
 
     let filesystem_read_allowed = permissions.filesystem;
     let filesystem_read_roots = permissions.filesystem_read_roots.clone();
@@ -2148,69 +2194,16 @@ fn install_std_module_aliases(
         )
         .expect("stdlib function registration is static");
 
-    let filesystem_write_allowed = permissions.filesystem_write;
-    let filesystem_write_roots = permissions.filesystem_write_roots.clone();
-    let mock_filesystem_for_write_text = mock_filesystem.clone();
-    let trace_write_text_events = runtime_trace_events.clone();
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_fs_write_text", Type::Null)
-                .param("path", Type::Str)
-                .param("contents", Type::Str),
-            move |args| {
-                if !filesystem_write_allowed {
-                    if let Some(events) = &trace_write_text_events {
-                        push_filesystem_trace_event(
-                            events,
-                            "write_text",
-                            None,
-                            false,
-                            None,
-                            None,
-                            None,
-                        );
-                    }
-                    return Err(call_capability_required("filesystem write", "write_text"));
-                }
-                match args {
-                    [Value::String(path), Value::String(contents)] => {
-                        let path_ref = Path::new(path.as_ref());
-                        let result = (|| {
-                            check_filesystem_write(path_ref, &filesystem_write_roots)?;
-                            if write_mock_file(
-                                path_ref,
-                                contents.as_ref().as_bytes(),
-                                mock_filesystem_for_write_text.as_ref(),
-                            )? {
-                                return Ok(Value::Null);
-                            }
-                            fs::write(path_ref, contents.as_ref())
-                                .map(|_| Value::Null)
-                                .map_err(|err| {
-                                    Diagnostic::new(
-                                        format!("failed to write '{path}': {err}"),
-                                        Span { start: 0, end: 0 },
-                                    )
-                                })
-                        })();
-                        if let Some(events) = &trace_write_text_events {
-                            push_filesystem_trace_event(
-                                events,
-                                "write_text",
-                                Some(path.as_ref()),
-                                true,
-                                Some(if result.is_ok() { "ok" } else { "error" }),
-                                Some(contents.as_ref().len() as u64),
-                                None,
-                            );
-                        }
-                        result
-                    }
-                    _ => unreachable!("static checker guarantees write_text argument type"),
-                }
-            },
-        )
-        .expect("stdlib function registration is static");
+    register_fs_write_text_fn(
+        engine,
+        HostFunctionBuilder::new("__nox_std_fs_write_text", Type::Null)
+            .param("path", Type::Str)
+            .param("contents", Type::Str),
+        permissions.filesystem_write,
+        permissions.filesystem_write_roots.clone(),
+        mock_filesystem.clone(),
+        runtime_trace_events.clone(),
+    );
 
     let filesystem_read_allowed = permissions.filesystem;
     let filesystem_read_roots = permissions.filesystem_read_roots.clone();
@@ -2347,7 +2340,11 @@ fn install_std_module_aliases(
                                     )? {
                                         return Ok(Value::ok(ok_type, Type::Str, Value::Null));
                                     }
-                                    match fs::write(path_ref, &bytes) {
+                                    match write_filesystem_bytes(
+                                        path_ref,
+                                        &filesystem_write_roots,
+                                        &bytes,
+                                    )? {
                                         Ok(_) => Ok(Value::ok(ok_type, Type::Str, Value::Null)),
                                         Err(err) => Ok(Value::err(
                                             ok_type,
@@ -2486,43 +2483,12 @@ fn install_std_module_aliases(
         )
         .expect("stdlib function registration is static");
 
-    let environment_allowed = permissions.environment;
-    let mock_env_get = mock_env.clone();
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_env_get", Type::Str).param("name", Type::Str),
-            move |args| {
-                if !environment_allowed {
-                    return Err(call_capability_required("environment", "env_get"));
-                }
-
-                match args {
-                    [Value::String(name)] => {
-                        if let Some(handle) = &mock_env_get {
-                            if let Some(mocks) = handle.borrow().as_ref() {
-                                return match mocks.get(name.as_ref()) {
-                                    Some(value) => Ok(Value::string(value.clone())),
-                                    None => Err(Diagnostic::new(
-                                        format!(
-                                            "failed to read environment variable '{name}': not present in mock env"
-                                        ),
-                                        Span { start: 0, end: 0 },
-                                    )),
-                                };
-                            }
-                        }
-                        env::var(name.as_ref()).map(Value::string).map_err(|err| {
-                            Diagnostic::new(
-                                format!("failed to read environment variable '{name}': {err}"),
-                                Span { start: 0, end: 0 },
-                            )
-                        })
-                    }
-                    _ => unreachable!("static checker guarantees env_get argument type"),
-                }
-            },
-        )
-        .expect("stdlib function registration is static");
+    register_env_get_fn(
+        engine,
+        HostFunctionBuilder::new("__nox_std_env_get", Type::Str).param("name", Type::Str),
+        permissions.environment,
+        mock_env.clone(),
+    );
 
     let environment_allowed = permissions.environment;
     let mock_env_try_get = mock_env.clone();
@@ -2555,53 +2521,19 @@ fn install_std_module_aliases(
         )
         .expect("stdlib function registration is static");
 
-    let environment_allowed = permissions.environment;
-    let mock_env_list = mock_env;
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_env_list", Type::Map(Box::new(Type::Str))),
-            move |_| {
-                if !environment_allowed {
-                    return Err(call_capability_required("environment", "env_list"));
-                }
+    register_env_list_fn(
+        engine,
+        HostFunctionBuilder::new("__nox_std_env_list", Type::Map(Box::new(Type::Str))),
+        permissions.environment,
+        mock_env,
+    );
 
-                if let Some(handle) = &mock_env_list {
-                    if let Some(mocks) = handle.borrow().as_ref() {
-                        let entries: BTreeMap<String, Value> = mocks
-                            .iter()
-                            .map(|(k, v)| (k.clone(), Value::string(v.clone())))
-                            .collect();
-                        return Ok(Value::map(Type::Str, entries));
-                    }
-                }
-                read_environment_map().map(|entries| Value::map(Type::Str, entries))
-            },
-        )
-        .expect("stdlib function registration is static");
-
-    let timers_allowed = permissions.timers;
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_sleep_ms", Type::Null).param("ms", Type::Int),
-            move |args| {
-                if !timers_allowed {
-                    return Err(call_capability_required("timer", "sleep_ms"));
-                }
-
-                match args {
-                    [Value::Int(ms)] if *ms >= 0 => {
-                        thread::sleep(Duration::from_millis(*ms as u64));
-                        Ok(Value::Null)
-                    }
-                    [Value::Int(_)] => Err(Diagnostic::new(
-                        "sleep_ms expects a non-negative duration",
-                        Span { start: 0, end: 0 },
-                    )),
-                    _ => unreachable!("static checker guarantees sleep_ms argument type"),
-                }
-            },
-        )
-        .expect("stdlib function registration is static");
+    register_sleep_ms_fn(
+        engine,
+        HostFunctionBuilder::new("__nox_std_time_sleep_ms", Type::Null).param("ms", Type::Int),
+        permissions.timers,
+        None,
+    );
 
     register_time_intrinsics_with_clock(engine, mock_clock);
 
@@ -3461,6 +3393,73 @@ fn acquire_process_run_slot(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_process_host(
+    allowed: bool,
+    allowlist: &[String],
+    max_concurrent: Option<usize>,
+    active: &Rc<RefCell<usize>>,
+    response_type: &Type,
+    program: &str,
+    arg_array: &Array,
+    stdin_text: &str,
+    timeout_ms: i64,
+    cwd: Option<&str>,
+    env_pairs: &[(String, String)],
+) -> Result<Value, Diagnostic> {
+    if !allowed {
+        return Err(call_capability_required("process run", "process.run"));
+    }
+    if !allowlist.is_empty() && !allowlist.iter().any(|p| p == program) {
+        return Ok(Value::err(
+            response_type.clone(),
+            Type::Str,
+            Value::string(format!(
+                "process_run.allowlist-denied: program '{program}' is not in the process_run allowlist"
+            )),
+        ));
+    }
+    let arg_snapshot = arg_array.snapshot();
+    let mut arg_strings: Vec<String> = Vec::with_capacity(arg_snapshot.len());
+    for arg in &arg_snapshot {
+        match arg {
+            Value::String(s) => arg_strings.push(s.as_ref().to_string()),
+            _ => unreachable!("static checker guarantees process.run args are [str]"),
+        }
+    }
+    let _slot = match acquire_process_run_slot(active.clone(), max_concurrent) {
+        Ok(slot) => slot,
+        Err(message) => {
+            return Ok(Value::err(
+                response_type.clone(),
+                Type::Str,
+                Value::string(message),
+            ));
+        }
+    };
+    match process_io::run(
+        program,
+        &arg_strings,
+        stdin_text,
+        timeout_ms,
+        cwd,
+        env_pairs,
+    ) {
+        Ok((code, out, err_out)) => {
+            let tuple = Value::tuple(
+                vec![Type::Int, Type::Str, Type::Str],
+                vec![Value::Int(code), Value::string(out), Value::string(err_out)],
+            );
+            Ok(Value::ok(response_type.clone(), Type::Str, tuple))
+        }
+        Err(message) => Ok(Value::err(
+            response_type.clone(),
+            Type::Str,
+            Value::string(message),
+        )),
+    }
+}
+
 fn register_process_run_stdlib(
     engine: &mut Engine,
     permissions: &RuntimePermissions,
@@ -3485,79 +3484,26 @@ fn register_process_run_stdlib(
             .param("args", Type::Array(Box::new(Type::Str)))
             .param("stdin", Type::Str)
             .param("timeout_ms", Type::Int),
-            move |args| {
-                if !process_run_allowed {
-                    return Err(call_capability_required("process run", "process.run"));
-                }
-                match args {
-                    [
-                        Value::String(program),
-                        Value::Array(arg_array),
-                        Value::String(stdin_text),
-                        Value::Int(timeout_ms),
-                    ] => {
-                        if !process_run_allowlist.is_empty()
-                            && !process_run_allowlist.iter().any(|p| p == program.as_ref())
-                        {
-                            return Ok(Value::err(
-                                response_type_run.clone(),
-                                Type::Str,
-                                Value::string(format!(
-                                    "process_run.allowlist-denied: program '{program}' is not in the process_run allowlist"
-                                )),
-                            ));
-                        }
-                        let arg_snapshot = arg_array.snapshot();
-                        let mut arg_strings: Vec<String> = Vec::with_capacity(arg_snapshot.len());
-                        for arg in &arg_snapshot {
-                            match arg {
-                                Value::String(s) => arg_strings.push(s.as_ref().to_string()),
-                                _ => unreachable!(
-                                    "static checker guarantees process.run args are [str]"
-                                ),
-                            }
-                        }
-                        let _slot = match acquire_process_run_slot(
-                            process_run_active_run.clone(),
-                            process_run_max_concurrent,
-                        ) {
-                            Ok(slot) => slot,
-                            Err(message) => {
-                                return Ok(Value::err(
-                                    response_type_run.clone(),
-                                    Type::Str,
-                                    Value::string(message),
-                                ));
-                            }
-                        };
-                        match process_io::run(
-                            program.as_ref(),
-                            &arg_strings,
-                            stdin_text.as_ref(),
-                            *timeout_ms,
-                            None,
-                            &[],
-                        ) {
-                            Ok((code, out, err_out)) => {
-                                let tuple = Value::tuple(
-                                    vec![Type::Int, Type::Str, Type::Str],
-                                    vec![
-                                        Value::Int(code),
-                                        Value::string(out),
-                                        Value::string(err_out),
-                                    ],
-                                );
-                                Ok(Value::ok(response_type_run.clone(), Type::Str, tuple))
-                            }
-                            Err(message) => Ok(Value::err(
-                                response_type_run.clone(),
-                                Type::Str,
-                                Value::string(message),
-                            )),
-                        }
-                    }
-                    _ => unreachable!("static checker guarantees process.run argument types"),
-                }
+            move |args| match args {
+                [
+                    Value::String(program),
+                    Value::Array(arg_array),
+                    Value::String(stdin_text),
+                    Value::Int(timeout_ms),
+                ] => run_process_host(
+                    process_run_allowed,
+                    &process_run_allowlist,
+                    process_run_max_concurrent,
+                    &process_run_active_run,
+                    &response_type_run,
+                    program.as_ref(),
+                    arg_array,
+                    stdin_text.as_ref(),
+                    *timeout_ms,
+                    None,
+                    &[],
+                ),
+                _ => unreachable!("static checker guarantees process.run argument types"),
             },
         )
         .expect("stdlib function registration is static");
@@ -3583,114 +3529,61 @@ fn register_process_run_stdlib(
             .param("timeout_ms", Type::Int)
             .param("cwd", Type::Str)
             .param("env_pairs", Type::Array(Box::new(env_pair_type))),
-            move |args| {
-                if !process_run_allowed_with {
-                    return Err(call_capability_required("process run", "process.run"));
-                }
-                match args {
-                    [
-                        Value::String(program),
-                        Value::Array(arg_array),
-                        Value::String(stdin_text),
-                        Value::Int(timeout_ms),
-                        Value::String(cwd),
-                        Value::Array(env_array),
-                    ] => {
-                        if !process_run_allowlist_with.is_empty()
-                            && !process_run_allowlist_with
-                                .iter()
-                                .any(|p| p == program.as_ref())
-                        {
-                            return Ok(Value::err(
-                                response_type_run_with.clone(),
-                                Type::Str,
-                                Value::string(format!(
-                                    "process_run.allowlist-denied: program '{program}' is not in the process_run allowlist"
-                                )),
-                            ));
-                        }
-                        let arg_snapshot = arg_array.snapshot();
-                        let mut arg_strings: Vec<String> = Vec::with_capacity(arg_snapshot.len());
-                        for arg in &arg_snapshot {
-                            match arg {
-                                Value::String(s) => arg_strings.push(s.as_ref().to_string()),
-                                _ => unreachable!(
-                                    "static checker guarantees process.run args are [str]"
-                                ),
-                            }
-                        }
-                        let env_snapshot = env_array.snapshot();
-                        let mut env_pairs: Vec<(String, String)> =
-                            Vec::with_capacity(env_snapshot.len());
-                        for entry in &env_snapshot {
-                            match entry {
-                                Value::Tuple(tuple) => {
-                                    let elements = tuple.elements();
-                                    match (elements.first(), elements.get(1)) {
-                                        (Some(Value::String(key)), Some(Value::String(value))) => {
-                                            env_pairs.push((
-                                                key.as_ref().to_string(),
-                                                value.as_ref().to_string(),
-                                            ));
-                                        }
-                                        _ => unreachable!(
-                                            "static checker guarantees env_pairs entries are (str, str)"
-                                        ),
+            move |args| match args {
+                [
+                    Value::String(program),
+                    Value::Array(arg_array),
+                    Value::String(stdin_text),
+                    Value::Int(timeout_ms),
+                    Value::String(cwd),
+                    Value::Array(env_array),
+                ] => {
+                    let env_snapshot = env_array.snapshot();
+                    let mut env_pairs: Vec<(String, String)> =
+                        Vec::with_capacity(env_snapshot.len());
+                    for entry in &env_snapshot {
+                        match entry {
+                            Value::Tuple(tuple) => {
+                                let elements = tuple.elements();
+                                match (elements.first(), elements.get(1)) {
+                                    (Some(Value::String(key)), Some(Value::String(value))) => {
+                                        env_pairs.push((
+                                            key.as_ref().to_string(),
+                                            value.as_ref().to_string(),
+                                        ));
                                     }
+                                    _ => unreachable!(
+                                        "static checker guarantees env_pairs entries are (str, str)"
+                                    ),
                                 }
-                                _ => unreachable!(
-                                    "static checker guarantees env_pairs is [(str, str)]"
-                                ),
                             }
-                        }
-                        let cwd_opt: Option<&str> = if cwd.as_ref().is_empty() {
-                            None
-                        } else {
-                            Some(cwd.as_ref())
-                        };
-                        let _slot = match acquire_process_run_slot(
-                            process_run_active_with.clone(),
-                            process_run_max_concurrent_with,
-                        ) {
-                            Ok(slot) => slot,
-                            Err(message) => {
-                                return Ok(Value::err(
-                                    response_type_run_with.clone(),
-                                    Type::Str,
-                                    Value::string(message),
-                                ));
-                            }
-                        };
-                        match process_io::run(
-                            program.as_ref(),
-                            &arg_strings,
-                            stdin_text.as_ref(),
-                            *timeout_ms,
-                            cwd_opt,
-                            &env_pairs,
-                        ) {
-                            Ok((code, out, err_out)) => {
-                                let tuple = Value::tuple(
-                                    vec![Type::Int, Type::Str, Type::Str],
-                                    vec![
-                                        Value::Int(code),
-                                        Value::string(out),
-                                        Value::string(err_out),
-                                    ],
-                                );
-                                Ok(Value::ok(response_type_run_with.clone(), Type::Str, tuple))
-                            }
-                            Err(message) => Ok(Value::err(
-                                response_type_run_with.clone(),
-                                Type::Str,
-                                Value::string(message),
-                            )),
+                            _ => unreachable!(
+                                "static checker guarantees env_pairs is [(str, str)]"
+                            ),
                         }
                     }
-                    _ => unreachable!(
-                        "static checker guarantees process.run_with argument types"
-                    ),
+                    let cwd_opt: Option<&str> = if cwd.as_ref().is_empty() {
+                        None
+                    } else {
+                        Some(cwd.as_ref())
+                    };
+                    run_process_host(
+                        process_run_allowed_with,
+                        &process_run_allowlist_with,
+                        process_run_max_concurrent_with,
+                        &process_run_active_with,
+                        &response_type_run_with,
+                        program.as_ref(),
+                        arg_array,
+                        stdin_text.as_ref(),
+                        *timeout_ms,
+                        cwd_opt,
+                        &env_pairs,
+                    )
                 }
+                _ => unreachable!(
+                    "static checker guarantees process.run_with argument types"
+                ),
             },
         )
         .expect("stdlib function registration is static");
@@ -4044,7 +3937,7 @@ fn parse_toml(source: &str) -> Result<JsonValue, String> {
         if key_path.is_empty() {
             return Err(format!("line {line_no}: empty key"));
         }
-        let value = parse_toml_value(trimmed[eq_idx + 1..].trim(), line_no)?;
+        let value = parse_toml_value(trimmed[eq_idx + 1..].trim(), line_no, 0)?;
         let (parents, key) = key_path.split_at(key_path.len() - 1);
         let mut full_path = section.clone();
         full_path.extend_from_slice(parents);
@@ -4151,7 +4044,12 @@ fn toml_table_mut<'a>(
     }
 }
 
-fn parse_toml_value(input: &str, line_no: usize) -> Result<JsonValue, String> {
+const MAX_CONFIG_NESTING_DEPTH: usize = 128;
+
+fn parse_toml_value(input: &str, line_no: usize, depth: usize) -> Result<JsonValue, String> {
+    if depth > MAX_CONFIG_NESTING_DEPTH {
+        return Err(format!("line {line_no}: TOML nesting limit exceeded"));
+    }
     if input.is_empty() {
         return Err(format!("line {line_no}: empty value"));
     }
@@ -4165,7 +4063,7 @@ fn parse_toml_value(input: &str, line_no: usize) -> Result<JsonValue, String> {
         return Ok(JsonValue::Bool(false));
     }
     if input.starts_with('[') {
-        return parse_toml_array(input, line_no);
+        return parse_toml_array(input, line_no, depth);
     }
     let normalized = input.replace('_', "");
     if normalized.contains('.') || normalized.contains('e') || normalized.contains('E') {
@@ -4221,7 +4119,10 @@ fn parse_toml_string(input: &str, line_no: usize) -> Result<String, String> {
     Ok(out)
 }
 
-fn parse_toml_array(input: &str, line_no: usize) -> Result<JsonValue, String> {
+fn parse_toml_array(input: &str, line_no: usize, depth: usize) -> Result<JsonValue, String> {
+    if depth >= MAX_CONFIG_NESTING_DEPTH {
+        return Err(format!("line {line_no}: TOML nesting limit exceeded"));
+    }
     if !input.ends_with(']') {
         return Err(format!("line {line_no}: unterminated array"));
     }
@@ -4230,13 +4131,17 @@ fn parse_toml_array(input: &str, line_no: usize) -> Result<JsonValue, String> {
         return Ok(JsonValue::Array(Vec::new()));
     }
     let mut items = Vec::new();
-    for item in split_toml_array_items(inner, line_no)? {
-        items.push(parse_toml_value(item.trim(), line_no)?);
+    for item in split_toml_array_items(inner, line_no, depth + 1)? {
+        items.push(parse_toml_value(item.trim(), line_no, depth + 1)?);
     }
     Ok(JsonValue::Array(items))
 }
 
-fn split_toml_array_items(input: &str, line_no: usize) -> Result<Vec<String>, String> {
+fn split_toml_array_items(
+    input: &str,
+    line_no: usize,
+    base_depth: usize,
+) -> Result<Vec<String>, String> {
     let mut items = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -4262,6 +4167,9 @@ fn split_toml_array_items(input: &str, line_no: usize) -> Result<Vec<String>, St
             }
             '[' => {
                 depth += 1;
+                if base_depth + depth > MAX_CONFIG_NESTING_DEPTH {
+                    return Err(format!("line {line_no}: TOML nesting limit exceeded"));
+                }
                 current.push(ch);
             }
             ']' => {
@@ -4328,7 +4236,7 @@ fn parse_yaml(source: &str) -> Result<JsonValue, String> {
     }
 
     let mut index = 0usize;
-    let value = parse_yaml_block(&lines, &mut index, lines[0].indent)?;
+    let value = parse_yaml_block(&lines, &mut index, lines[0].indent, 0)?;
     if index != lines.len() {
         return Err(format!(
             "line {}: unexpected content after YAML document",
@@ -4421,10 +4329,17 @@ fn parse_yaml_block(
     lines: &[YamlLine],
     index: &mut usize,
     indent: usize,
+    depth: usize,
 ) -> Result<JsonValue, String> {
     let Some(line) = lines.get(*index) else {
         return Ok(JsonValue::Null);
     };
+    if depth > MAX_CONFIG_NESTING_DEPTH {
+        return Err(format!(
+            "line {}: YAML nesting limit exceeded",
+            line.line_no
+        ));
+    }
     if line.indent != indent {
         return Err(format!(
             "line {}: expected indentation {indent}, got {}",
@@ -4432,20 +4347,21 @@ fn parse_yaml_block(
         ));
     }
     if is_yaml_sequence_item(&line.content) {
-        return parse_yaml_sequence(lines, index, indent);
+        return parse_yaml_sequence(lines, index, indent, depth);
     }
     if find_yaml_separator(&line.content, ':').is_some() {
-        return parse_yaml_mapping(lines, index, indent);
+        return parse_yaml_mapping(lines, index, indent, depth);
     }
 
     *index += 1;
-    parse_yaml_scalar(&line.content, line.line_no)
+    parse_yaml_scalar(&line.content, line.line_no, depth)
 }
 
 fn parse_yaml_mapping(
     lines: &[YamlLine],
     index: &mut usize,
     indent: usize,
+    depth: usize,
 ) -> Result<JsonValue, String> {
     let mut entries = BTreeMap::new();
     while let Some(line) = lines.get(*index) {
@@ -4477,7 +4393,7 @@ fn parse_yaml_mapping(
             *index += 1;
             let value = if let Some(next) = lines.get(*index) {
                 if next.indent > indent {
-                    parse_yaml_block(lines, index, next.indent)?
+                    parse_yaml_block(lines, index, next.indent, depth + 1)?
                 } else {
                     JsonValue::Null
                 }
@@ -4486,7 +4402,7 @@ fn parse_yaml_mapping(
             };
             entries.insert(key, value);
         } else {
-            entries.insert(key, parse_yaml_scalar(rest, line.line_no)?);
+            entries.insert(key, parse_yaml_scalar(rest, line.line_no, depth + 1)?);
             *index += 1;
         }
     }
@@ -4497,6 +4413,7 @@ fn parse_yaml_sequence(
     lines: &[YamlLine],
     index: &mut usize,
     indent: usize,
+    depth: usize,
 ) -> Result<JsonValue, String> {
     let mut items = Vec::new();
     while let Some(line) = lines.get(*index) {
@@ -4528,7 +4445,7 @@ fn parse_yaml_sequence(
             *index += 1;
             let value = if let Some(next) = lines.get(*index) {
                 if next.indent > indent {
-                    parse_yaml_block(lines, index, next.indent)?
+                    parse_yaml_block(lines, index, next.indent, depth + 1)?
                 } else {
                     JsonValue::Null
                 }
@@ -4537,7 +4454,7 @@ fn parse_yaml_sequence(
             };
             items.push(value);
         } else {
-            items.push(parse_yaml_scalar(rest, line.line_no)?);
+            items.push(parse_yaml_scalar(rest, line.line_no, depth + 1)?);
             *index += 1;
         }
     }
@@ -4587,7 +4504,10 @@ fn parse_yaml_key(input: &str, line_no: usize) -> Result<String, String> {
     Ok(key)
 }
 
-fn parse_yaml_scalar(input: &str, line_no: usize) -> Result<JsonValue, String> {
+fn parse_yaml_scalar(input: &str, line_no: usize, depth: usize) -> Result<JsonValue, String> {
+    if depth > MAX_CONFIG_NESTING_DEPTH {
+        return Err(format!("line {line_no}: YAML nesting limit exceeded"));
+    }
     if input.is_empty() || input == "null" || input == "~" {
         return Ok(JsonValue::Null);
     }
@@ -4601,7 +4521,7 @@ fn parse_yaml_scalar(input: &str, line_no: usize) -> Result<JsonValue, String> {
         return Ok(JsonValue::Bool(false));
     }
     if input.starts_with('[') {
-        return parse_yaml_inline_array(input, line_no);
+        return parse_yaml_inline_array(input, line_no, depth);
     }
     if yaml_number_candidate(input) {
         let digits = input.strip_prefix(['+', '-']).unwrap_or(input);
@@ -4677,7 +4597,10 @@ fn parse_yaml_quoted_string(input: &str, line_no: usize) -> Result<String, Strin
     Ok(out)
 }
 
-fn parse_yaml_inline_array(input: &str, line_no: usize) -> Result<JsonValue, String> {
+fn parse_yaml_inline_array(input: &str, line_no: usize, depth: usize) -> Result<JsonValue, String> {
+    if depth >= MAX_CONFIG_NESTING_DEPTH {
+        return Err(format!("line {line_no}: YAML nesting limit exceeded"));
+    }
     if !input.ends_with(']') {
         return Err(format!("line {line_no}: unterminated inline array"));
     }
@@ -4686,16 +4609,20 @@ fn parse_yaml_inline_array(input: &str, line_no: usize) -> Result<JsonValue, Str
         return Ok(JsonValue::Array(Vec::new()));
     }
     let mut items = Vec::new();
-    for item in split_yaml_inline_items(inner, line_no)? {
+    for item in split_yaml_inline_items(inner, line_no, depth + 1)? {
         if item.trim().is_empty() {
             return Err(format!("line {line_no}: empty inline array item"));
         }
-        items.push(parse_yaml_scalar(item.trim(), line_no)?);
+        items.push(parse_yaml_scalar(item.trim(), line_no, depth + 1)?);
     }
     Ok(JsonValue::Array(items))
 }
 
-fn split_yaml_inline_items(input: &str, line_no: usize) -> Result<Vec<String>, String> {
+fn split_yaml_inline_items(
+    input: &str,
+    line_no: usize,
+    base_depth: usize,
+) -> Result<Vec<String>, String> {
     let mut items = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -4721,6 +4648,9 @@ fn split_yaml_inline_items(input: &str, line_no: usize) -> Result<Vec<String>, S
             }
             '[' => {
                 depth += 1;
+                if base_depth + depth > MAX_CONFIG_NESTING_DEPTH {
+                    return Err(format!("line {line_no}: YAML nesting limit exceeded"));
+                }
                 current.push(ch);
             }
             ']' => {
@@ -4854,136 +4784,47 @@ fn register_test_stdlib(engine: &mut Engine) {
 }
 
 fn register_time_analysis_stubs(engine: &mut Engine) {
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_now_unix", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_now_unix_ms", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_duration_ms", Type::Int)
-                .param("start", Type::Int)
-                .param("end", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_format_unix", Type::Str)
-                .param("ts", Type::Int)
-                .param("fmt", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_time_parse_unix",
-                Type::Result {
-                    ok: Box::new(Type::Int),
-                    err: Box::new(Type::Str),
-                },
-            )
+    let stub = |_: &[Value]| {
+        Err(Diagnostic::new(
+            "LSP stdlib stubs are only available for static analysis",
+            Span { start: 0, end: 0 },
+        ))
+    };
+    let int_res = Type::Result {
+        ok: Box::new(Type::Int),
+        err: Box::new(Type::Str),
+    };
+    for builder in [
+        HostFunctionBuilder::new("__nox_std_time_now_unix", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_now_unix_ms", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_duration_ms", Type::Int)
+            .param("start", Type::Int)
+            .param("end", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_format_unix", Type::Str)
+            .param("ts", Type::Int)
+            .param("fmt", Type::Str),
+        HostFunctionBuilder::new("__nox_std_time_parse_unix", int_res.clone())
             .param("value", Type::Str)
             .param("fmt", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_iso8601_format", Type::Str)
-                .param("unix_seconds", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_time_iso8601_parse",
-                Type::Result {
-                    ok: Box::new(Type::Int),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("value", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-
-    for name in [
-        "__nox_std_time_year_of",
-        "__nox_std_time_month_of",
-        "__nox_std_time_day_of",
-        "__nox_std_time_weekday_of",
+        HostFunctionBuilder::new("__nox_std_time_iso8601_format", Type::Str)
+            .param("unix_seconds", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_iso8601_parse", int_res).param("value", Type::Str),
+        HostFunctionBuilder::new("__nox_std_time_year_of", Type::Int)
+            .param("unix_seconds", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_month_of", Type::Int)
+            .param("unix_seconds", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_day_of", Type::Int)
+            .param("unix_seconds", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_weekday_of", Type::Int)
+            .param("unix_seconds", Type::Int),
+        HostFunctionBuilder::new("__nox_std_time_add_months", Type::Int)
+            .param("unix_seconds", Type::Int)
+            .param("months", Type::Int),
     ] {
         engine
-            .register_host_function(
-                HostFunctionBuilder::new(name, Type::Int).param("unix_seconds", Type::Int),
-                |_| {
-                    Err(Diagnostic::new(
-                        "LSP stdlib stubs are only available for static analysis",
-                        Span { start: 0, end: 0 },
-                    ))
-                },
-            )
+            .register_host_function(builder, stub)
             .expect("stdlib function registration is static");
     }
-
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_time_add_months", Type::Int)
-                .param("unix_seconds", Type::Int)
-                .param("months", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
 }
 
 fn register_time_intrinsics_with_clock(
@@ -5332,35 +5173,16 @@ impl Runtime {
         });
         register_to_str_intrinsics(&mut self.engine);
 
-        let args = self.args.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("args", Type::Array(Box::new(Type::Str))),
-                move |_| {
-                    let values = args.borrow().iter().cloned().map(Value::string).collect();
-                    Ok(Value::array(Type::Str, values))
-                },
-            )
-            .expect("stdlib function registration is static");
-
-        let process_args = self.args.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new(
-                    "__nox_std_process_argv",
-                    Type::Array(Box::new(Type::Str)),
-                ),
-                move |_| {
-                    let values = process_args
-                        .borrow()
-                        .iter()
-                        .cloned()
-                        .map(Value::string)
-                        .collect();
-                    Ok(Value::array(Type::Str, values))
-                },
-            )
-            .expect("stdlib function registration is static");
+        register_args_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("args", Type::Array(Box::new(Type::Str))),
+            self.args.clone(),
+        );
+        register_args_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("__nox_std_process_argv", Type::Array(Box::new(Type::Str))),
+            self.args.clone(),
+        );
 
         let stdin = self.stdin.clone();
         let trace_stdin_events = runtime_trace_events.clone();
@@ -5461,356 +5283,58 @@ impl Runtime {
 
         register_math_intrinsics(&mut self.engine);
 
-        let filesystem_read_allowed = self.permissions.filesystem;
-        let filesystem_read_roots = self.permissions.filesystem_read_roots.clone();
-        let mock_filesystem_for_read_text = self.mock_filesystem.clone();
-        let trace_read_text_events = runtime_trace_events.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("read_text", Type::Str)
-                    .param("path", Type::Str)
-                    .docstring("Read a UTF-8 text file through the host filesystem boundary.")
-                    .capability("filesystem"),
-                move |args| {
-                    if !filesystem_read_allowed {
-                        push_runtime_trace_event(
-                            &trace_read_text_events,
-                            "io",
-                            [
-                                (
-                                    "stream",
-                                    RuntimeTraceValue::String("filesystem".to_string()),
-                                ),
-                                (
-                                    "operation",
-                                    RuntimeTraceValue::String("read_text".to_string()),
-                                ),
-                                ("allowed", RuntimeTraceValue::Bool(false)),
-                            ],
-                        );
-                        return Err(call_capability_required("filesystem", "read_text"));
-                    }
-                    match args {
-                        [Value::String(path)] => {
-                            let result = read_text_with_mock(
-                                path.as_ref(),
-                                &filesystem_read_roots,
-                                Some(&mock_filesystem_for_read_text),
-                            );
-                            match &result {
-                                Ok(Value::String(contents)) => push_runtime_trace_event(
-                                    &trace_read_text_events,
-                                    "io",
-                                    [
-                                        (
-                                            "stream",
-                                            RuntimeTraceValue::String("filesystem".to_string()),
-                                        ),
-                                        (
-                                            "operation",
-                                            RuntimeTraceValue::String("read_text".to_string()),
-                                        ),
-                                        (
-                                            "path",
-                                            RuntimeTraceValue::String(path.as_ref().to_string()),
-                                        ),
-                                        ("allowed", RuntimeTraceValue::Bool(true)),
-                                        ("status", RuntimeTraceValue::String("ok".to_string())),
-                                        (
-                                            "bytes",
-                                            RuntimeTraceValue::UInt(contents.as_ref().len() as u64),
-                                        ),
-                                    ],
-                                ),
-                                Err(_) => push_runtime_trace_event(
-                                    &trace_read_text_events,
-                                    "io",
-                                    [
-                                        (
-                                            "stream",
-                                            RuntimeTraceValue::String("filesystem".to_string()),
-                                        ),
-                                        (
-                                            "operation",
-                                            RuntimeTraceValue::String("read_text".to_string()),
-                                        ),
-                                        (
-                                            "path",
-                                            RuntimeTraceValue::String(path.as_ref().to_string()),
-                                        ),
-                                        ("allowed", RuntimeTraceValue::Bool(true)),
-                                        ("status", RuntimeTraceValue::String("error".to_string())),
-                                    ],
-                                ),
-                                _ => {}
-                            }
-                            result
-                        }
-                        _ => unreachable!("static checker guarantees read_text argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
+        register_fs_read_text_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("read_text", Type::Str)
+                .param("path", Type::Str)
+                .docstring("Read a UTF-8 text file through the host filesystem boundary.")
+                .capability("filesystem"),
+            self.permissions.filesystem,
+            self.permissions.filesystem_read_roots.clone(),
+            Some(self.mock_filesystem.clone()),
+            Some(runtime_trace_events.clone()),
+        );
 
-        let filesystem_read_allowed = self.permissions.filesystem;
-        let filesystem_read_roots = self.permissions.filesystem_read_roots.clone();
-        let mock_filesystem_for_exists = self.mock_filesystem.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("exists", Type::Bool).param("path", Type::Str),
-                move |args| {
-                    if !filesystem_read_allowed {
-                        return Err(call_capability_required("filesystem", "exists"));
-                    }
-                    match args {
-                        [Value::String(path)] => fs_exists(
-                            path.as_ref(),
-                            &filesystem_read_roots,
-                            Some(&mock_filesystem_for_exists),
-                        ),
-                        _ => unreachable!("static checker guarantees exists argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
+        register_fs_exists_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("exists", Type::Bool).param("path", Type::Str),
+            self.permissions.filesystem,
+            self.permissions.filesystem_read_roots.clone(),
+            Some(self.mock_filesystem.clone()),
+            None,
+        );
 
-        let filesystem_read_allowed = self.permissions.filesystem;
-        let filesystem_read_roots = self.permissions.filesystem_read_roots.clone();
-        let mock_filesystem_for_is_file = self.mock_filesystem.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("__nox_std_fs_is_file", Type::Bool)
-                    .param("path", Type::Str),
-                move |args| {
-                    if !filesystem_read_allowed {
-                        return Err(call_capability_required("filesystem", "is_file"));
-                    }
-                    match args {
-                        [Value::String(path)] => fs_is_file(
-                            path.as_ref(),
-                            &filesystem_read_roots,
-                            Some(&mock_filesystem_for_is_file),
-                        ),
-                        _ => unreachable!("static checker guarantees is_file argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
+        register_fs_write_text_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("write_text", Type::Null)
+                .param("path", Type::Str)
+                .param("contents", Type::Str),
+            self.permissions.filesystem_write,
+            self.permissions.filesystem_write_roots.clone(),
+            Some(self.mock_filesystem.clone()),
+            Some(runtime_trace_events.clone()),
+        );
 
-        let filesystem_read_allowed = self.permissions.filesystem;
-        let filesystem_read_roots = self.permissions.filesystem_read_roots.clone();
-        let mock_filesystem_for_is_dir = self.mock_filesystem.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("__nox_std_fs_is_dir", Type::Bool)
-                    .param("path", Type::Str),
-                move |args| {
-                    if !filesystem_read_allowed {
-                        return Err(call_capability_required("filesystem", "is_dir"));
-                    }
-                    match args {
-                        [Value::String(path)] => fs_is_dir(
-                            path.as_ref(),
-                            &filesystem_read_roots,
-                            Some(&mock_filesystem_for_is_dir),
-                        ),
-                        _ => unreachable!("static checker guarantees is_dir argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
+        register_env_get_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("env_get", Type::Str).param("name", Type::Str),
+            self.permissions.environment,
+            None,
+        );
 
-        let filesystem_read_allowed = self.permissions.filesystem;
-        let filesystem_read_roots = self.permissions.filesystem_read_roots.clone();
-        let mock_filesystem_for_list_dir = self.mock_filesystem.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new(
-                    "__nox_std_fs_list_dir",
-                    Type::Result {
-                        ok: Box::new(Type::Array(Box::new(Type::Str))),
-                        err: Box::new(Type::Str),
-                    },
-                )
-                .param("path", Type::Str),
-                move |args| {
-                    if !filesystem_read_allowed {
-                        return Err(call_capability_required("filesystem", "list_dir"));
-                    }
-                    match args {
-                        [Value::String(path)] => fs_list_dir(
-                            path.as_ref(),
-                            &filesystem_read_roots,
-                            Some(&mock_filesystem_for_list_dir),
-                        ),
-                        _ => unreachable!("static checker guarantees list_dir argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
+        register_env_list_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("env_list", Type::Map(Box::new(Type::Str))),
+            self.permissions.environment,
+            None,
+        );
 
-        let filesystem_write_allowed = self.permissions.filesystem_write;
-        let filesystem_write_roots = self.permissions.filesystem_write_roots.clone();
-        let mock_filesystem_for_write_text = self.mock_filesystem.clone();
-        let trace_write_text_events = runtime_trace_events.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("write_text", Type::Null)
-                    .param("path", Type::Str)
-                    .param("contents", Type::Str),
-                move |args| {
-                    if !filesystem_write_allowed {
-                        push_runtime_trace_event(
-                            &trace_write_text_events,
-                            "io",
-                            [
-                                (
-                                    "stream",
-                                    RuntimeTraceValue::String("filesystem".to_string()),
-                                ),
-                                (
-                                    "operation",
-                                    RuntimeTraceValue::String("write_text".to_string()),
-                                ),
-                                ("allowed", RuntimeTraceValue::Bool(false)),
-                            ],
-                        );
-                        return Err(call_capability_required("filesystem write", "write_text"));
-                    }
-                    match args {
-                        [Value::String(path), Value::String(contents)] => {
-                            let path_ref = Path::new(path.as_ref());
-                            let result = (|| {
-                                check_filesystem_write(path_ref, &filesystem_write_roots)?;
-                                if write_mock_file(
-                                    path_ref,
-                                    contents.as_ref().as_bytes(),
-                                    Some(&mock_filesystem_for_write_text),
-                                )? {
-                                    return Ok(Value::Null);
-                                }
-                                fs::write(path_ref, contents.as_ref())
-                                    .map(|_| Value::Null)
-                                    .map_err(|err| {
-                                        Diagnostic::new(
-                                            format!("failed to write '{path}': {err}"),
-                                            Span { start: 0, end: 0 },
-                                        )
-                                    })
-                            })();
-                            push_runtime_trace_event(
-                                &trace_write_text_events,
-                                "io",
-                                [
-                                    (
-                                        "stream",
-                                        RuntimeTraceValue::String("filesystem".to_string()),
-                                    ),
-                                    (
-                                        "operation",
-                                        RuntimeTraceValue::String("write_text".to_string()),
-                                    ),
-                                    ("path", RuntimeTraceValue::String(path.as_ref().to_string())),
-                                    ("allowed", RuntimeTraceValue::Bool(true)),
-                                    (
-                                        "status",
-                                        RuntimeTraceValue::String(
-                                            if result.is_ok() { "ok" } else { "error" }.to_string(),
-                                        ),
-                                    ),
-                                    (
-                                        "bytes",
-                                        RuntimeTraceValue::UInt(contents.as_ref().len() as u64),
-                                    ),
-                                ],
-                            );
-                            result
-                        }
-                        _ => unreachable!("static checker guarantees write_text argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
-
-        let environment_allowed = self.permissions.environment;
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("env_get", Type::Str).param("name", Type::Str),
-                move |args| {
-                    if !environment_allowed {
-                        return Err(call_capability_required("environment", "env_get"));
-                    }
-
-                    match args {
-                        [Value::String(name)] => {
-                            env::var(name.as_ref()).map(Value::string).map_err(|err| {
-                                Diagnostic::new(
-                                    format!("failed to read environment variable '{name}': {err}"),
-                                    Span { start: 0, end: 0 },
-                                )
-                            })
-                        }
-                        _ => unreachable!("static checker guarantees env_get argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
-
-        let environment_allowed = self.permissions.environment;
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("env_list", Type::Map(Box::new(Type::Str))),
-                move |_| {
-                    if !environment_allowed {
-                        return Err(call_capability_required("environment", "env_list"));
-                    }
-
-                    read_environment_map().map(|entries| Value::map(Type::Str, entries))
-                },
-            )
-            .expect("stdlib function registration is static");
-
-        let timers_allowed = self.permissions.timers;
-        let trace_timer_events = runtime_trace_events.clone();
-        self.engine
-            .register_host_function(
-                HostFunctionBuilder::new("sleep_ms", Type::Null).param("ms", Type::Int),
-                move |args| {
-                    if !timers_allowed {
-                        push_runtime_trace_event(
-                            &trace_timer_events,
-                            "timer",
-                            [
-                                ("operation", RuntimeTraceValue::String("sleep".to_string())),
-                                ("allowed", RuntimeTraceValue::Bool(false)),
-                            ],
-                        );
-                        return Err(call_capability_required("timer", "sleep_ms"));
-                    }
-
-                    match args {
-                        [Value::Int(ms)] if *ms >= 0 => {
-                            push_runtime_trace_event(
-                                &trace_timer_events,
-                                "timer",
-                                [
-                                    ("operation", RuntimeTraceValue::String("sleep".to_string())),
-                                    ("allowed", RuntimeTraceValue::Bool(true)),
-                                    ("duration_ms", RuntimeTraceValue::Int(*ms)),
-                                ],
-                            );
-                            thread::sleep(Duration::from_millis(*ms as u64));
-                            Ok(Value::Null)
-                        }
-                        [Value::Int(_)] => Err(Diagnostic::new(
-                            "sleep_ms expects a non-negative duration",
-                            Span { start: 0, end: 0 },
-                        )),
-                        _ => unreachable!("static checker guarantees sleep_ms argument type"),
-                    }
-                },
-            )
-            .expect("stdlib function registration is static");
+        register_sleep_ms_fn(
+            &mut self.engine,
+            HostFunctionBuilder::new("sleep_ms", Type::Null).param("ms", Type::Int),
+            self.permissions.timers,
+            Some(runtime_trace_events.clone()),
+        );
 
         let network_allowed = self.permissions.network;
         let mock_network_for_tcp = self.mock_network.clone();
@@ -6457,51 +5981,37 @@ where
 }
 
 fn register_to_str_intrinsics(engine: &mut Engine) {
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("to_str_int", Type::Str).param("value", Type::Int),
-            |args| match args {
-                [Value::Int(value)] => Ok(Value::string(value.to_string())),
-                _ => unreachable!("static checker guarantees to_str_int argument type"),
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("to_str_float", Type::Str).param("value", Type::Float),
-            |args| match args {
-                [Value::Float(value)] => Ok(Value::string(value.to_string())),
-                _ => unreachable!("static checker guarantees to_str_float argument type"),
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("to_str_bool", Type::Str).param("value", Type::Bool),
-            |args| match args {
-                [Value::Bool(value)] => Ok(Value::string(value.to_string())),
-                _ => unreachable!("static checker guarantees to_str_bool argument type"),
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("to_str_null", Type::Str).param("value", Type::Null),
-            |args| match args {
-                [Value::Null] => Ok(Value::string("null")),
-                _ => unreachable!("static checker guarantees to_str_null argument type"),
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("to_str_str", Type::Str).param("value", Type::Str),
-            |args| match args {
-                [Value::String(value)] => Ok(Value::string(value.clone())),
-                _ => unreachable!("static checker guarantees to_str_str argument type"),
-            },
-        )
-        .expect("stdlib function registration is static");
+    let reg = |engine: &mut Engine,
+               name: &str,
+               ty: Type,
+               cb: fn(&[Value]) -> Result<Value, Diagnostic>| {
+        engine
+            .register_host_function(
+                HostFunctionBuilder::new(name, Type::Str).param("value", ty),
+                cb,
+            )
+            .expect("stdlib function registration is static");
+    };
+    reg(engine, "to_str_int", Type::Int, |args| match args {
+        [Value::Int(value)] => Ok(Value::string(value.to_string())),
+        _ => unreachable!("static checker guarantees to_str_int argument type"),
+    });
+    reg(engine, "to_str_float", Type::Float, |args| match args {
+        [Value::Float(value)] => Ok(Value::string(value.to_string())),
+        _ => unreachable!("static checker guarantees to_str_float argument type"),
+    });
+    reg(engine, "to_str_bool", Type::Bool, |args| match args {
+        [Value::Bool(value)] => Ok(Value::string(value.to_string())),
+        _ => unreachable!("static checker guarantees to_str_bool argument type"),
+    });
+    reg(engine, "to_str_null", Type::Null, |args| match args {
+        [Value::Null] => Ok(Value::string("null")),
+        _ => unreachable!("static checker guarantees to_str_null argument type"),
+    });
+    reg(engine, "to_str_str", Type::Str, |args| match args {
+        [Value::String(value)] => Ok(Value::string(value.clone())),
+        _ => unreachable!("static checker guarantees to_str_str argument type"),
+    });
 }
 
 fn register_math_intrinsics(engine: &mut Engine) {
@@ -6552,13 +6062,23 @@ fn register_math_intrinsics(engine: &mut Engine) {
 }
 
 fn register_unary_math(engine: &mut Engine, name: &'static str, function: fn(f64) -> f64) {
-    register_unary_math_checked(engine, name, move |value| Ok(function(value)));
+    engine
+        .register_host_function(
+            HostFunctionBuilder::new(name, Type::Float).param("value", Type::Float),
+            move |args| match args {
+                [Value::Float(value)] if value.is_finite() => Ok(Value::Float(function(*value))),
+                [Value::Float(_)] => Err(math_argument_error("math input must be finite")),
+                _ => unreachable!("static checker guarantees math argument type"),
+            },
+        )
+        .expect("stdlib function registration is static");
 }
 
-fn register_unary_math_checked<F>(engine: &mut Engine, name: &'static str, function: F)
-where
-    F: Fn(f64) -> Result<f64, Diagnostic> + 'static,
-{
+fn register_unary_math_checked(
+    engine: &mut Engine,
+    name: &'static str,
+    function: fn(f64) -> Result<f64, Diagnostic>,
+) {
     engine
         .register_host_function(
             HostFunctionBuilder::new(name, Type::Float).param("value", Type::Float),
@@ -6572,13 +6092,31 @@ where
 }
 
 fn register_binary_math(engine: &mut Engine, name: &'static str, function: fn(f64, f64) -> f64) {
-    register_binary_math_checked(engine, name, move |left, right| Ok(function(left, right)));
+    engine
+        .register_host_function(
+            HostFunctionBuilder::new(name, Type::Float)
+                .param("left", Type::Float)
+                .param("right", Type::Float),
+            move |args| match args {
+                [Value::Float(left), Value::Float(right)]
+                    if left.is_finite() && right.is_finite() =>
+                {
+                    Ok(Value::Float(function(*left, *right)))
+                }
+                [Value::Float(_), Value::Float(_)] => {
+                    Err(math_argument_error("math input must be finite"))
+                }
+                _ => unreachable!("static checker guarantees math argument types"),
+            },
+        )
+        .expect("stdlib function registration is static");
 }
 
-fn register_binary_math_checked<F>(engine: &mut Engine, name: &'static str, function: F)
-where
-    F: Fn(f64, f64) -> Result<f64, Diagnostic> + 'static,
-{
+fn register_binary_math_checked(
+    engine: &mut Engine,
+    name: &'static str,
+    function: fn(f64, f64) -> Result<f64, Diagnostic>,
+) {
     engine
         .register_host_function(
             HostFunctionBuilder::new(name, Type::Float)
@@ -8743,111 +8281,76 @@ fn register_http_stdlib(
 
 fn register_http_lsp_stubs(engine: &mut Engine) {
     let response_type = Type::Tuple(vec![Type::Int, Type::Str]);
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_http_get",
-                Type::Result {
-                    ok: Box::new(response_type.clone()),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("url", Type::Str)
-            .param("timeout_ms", Type::Int),
-            |_| Err(call_capability_required("network", "http.get")),
-        )
-        .expect("stdlib function registration is static");
-
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_http_post",
-                Type::Result {
-                    ok: Box::new(response_type),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("url", Type::Str)
-            .param("body", Type::Str)
-            .param("timeout_ms", Type::Int),
-            |_| Err(call_capability_required("network", "http.post")),
-        )
-        .expect("stdlib function registration is static");
-
     let request_response_type =
         Type::Tuple(vec![Type::Int, Type::Map(Box::new(Type::Str)), Type::Str]);
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_http_request",
-                Type::Result {
-                    ok: Box::new(request_response_type),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("method", Type::Str)
-            .param("url", Type::Str)
-            .param("headers", Type::Map(Box::new(Type::Str)))
-            .param("body", Type::Str)
-            .param("timeout_ms", Type::Int),
-            |_| Err(call_capability_required("network", "http.request")),
-        )
-        .expect("stdlib function registration is static");
-
     let binary_response_type = Type::Tuple(vec![Type::Int, Type::Array(Box::new(Type::Int))]);
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_http_get_binary",
-                Type::Result {
-                    ok: Box::new(binary_response_type.clone()),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("url", Type::Str)
-            .param("timeout_ms", Type::Int),
-            |_| Err(call_capability_required("network", "http.get_binary")),
-        )
-        .expect("stdlib function registration is static");
-
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_http_post_binary",
-                Type::Result {
-                    ok: Box::new(binary_response_type),
-                    err: Box::new(Type::Str),
-                },
-            )
-            .param("url", Type::Str)
-            .param("body", Type::Array(Box::new(Type::Int)))
-            .param("timeout_ms", Type::Int),
-            |_| Err(call_capability_required("network", "http.post_binary")),
-        )
-        .expect("stdlib function registration is static");
-
     let request_binary_response_type = Type::Tuple(vec![
         Type::Int,
         Type::Map(Box::new(Type::Str)),
         Type::Array(Box::new(Type::Int)),
     ]);
-    engine
-        .register_host_function(
+    let res = |ok: Type| Type::Result {
+        ok: Box::new(ok),
+        err: Box::new(Type::Str),
+    };
+    for (op, builder) in [
+        (
+            "http.get",
+            HostFunctionBuilder::new("__nox_std_http_get", res(response_type.clone()))
+                .param("url", Type::Str)
+                .param("timeout_ms", Type::Int),
+        ),
+        (
+            "http.post",
+            HostFunctionBuilder::new("__nox_std_http_post", res(response_type))
+                .param("url", Type::Str)
+                .param("body", Type::Str)
+                .param("timeout_ms", Type::Int),
+        ),
+        (
+            "http.request",
+            HostFunctionBuilder::new("__nox_std_http_request", res(request_response_type))
+                .param("method", Type::Str)
+                .param("url", Type::Str)
+                .param("headers", Type::Map(Box::new(Type::Str)))
+                .param("body", Type::Str)
+                .param("timeout_ms", Type::Int),
+        ),
+        (
+            "http.get_binary",
+            HostFunctionBuilder::new(
+                "__nox_std_http_get_binary",
+                res(binary_response_type.clone()),
+            )
+            .param("url", Type::Str)
+            .param("timeout_ms", Type::Int),
+        ),
+        (
+            "http.post_binary",
+            HostFunctionBuilder::new("__nox_std_http_post_binary", res(binary_response_type))
+                .param("url", Type::Str)
+                .param("body", Type::Array(Box::new(Type::Int)))
+                .param("timeout_ms", Type::Int),
+        ),
+        (
+            "http.request_binary",
             HostFunctionBuilder::new(
                 "__nox_std_http_request_binary",
-                Type::Result {
-                    ok: Box::new(request_binary_response_type),
-                    err: Box::new(Type::Str),
-                },
+                res(request_binary_response_type),
             )
             .param("method", Type::Str)
             .param("url", Type::Str)
             .param("headers", Type::Map(Box::new(Type::Str)))
             .param("body", Type::Array(Box::new(Type::Int)))
             .param("timeout_ms", Type::Int),
-            |_| Err(call_capability_required("network", "http.request_binary")),
-        )
-        .expect("stdlib function registration is static");
+        ),
+    ] {
+        engine
+            .register_host_function(builder, move |_| {
+                Err(call_capability_required("network", op))
+            })
+            .expect("stdlib function registration is static");
+    }
 }
 
 fn register_path_stdlib(engine: &mut Engine) {
@@ -8937,65 +8440,33 @@ fn register_lsp_process_stdlib(engine: &mut Engine) {
             |_| Ok(Value::array(Type::Str, Vec::new())),
         )
         .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_process_read_stdin", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_process_print_err", Type::Null)
-                .param("value", Type::Str),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new("__nox_std_process_exit", Type::Null).param("code", Type::Int),
-            |_| {
-                Err(Diagnostic::new(
-                    "LSP stdlib stubs are only available for static analysis",
-                    Span { start: 0, end: 0 },
-                ))
-            },
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_process_run",
-                Type::Result {
-                    ok: Box::new(Type::Tuple(vec![Type::Int, Type::Str, Type::Str])),
-                    err: Box::new(Type::Str),
-                },
-            )
+    let stub = |_: &[Value]| {
+        Err(Diagnostic::new(
+            "LSP stdlib stubs are only available for static analysis",
+            Span { start: 0, end: 0 },
+        ))
+    };
+    for builder in [
+        HostFunctionBuilder::new("__nox_std_process_read_stdin", Type::Str),
+        HostFunctionBuilder::new("__nox_std_process_print_err", Type::Null)
+            .param("value", Type::Str),
+        HostFunctionBuilder::new("__nox_std_process_exit", Type::Null).param("code", Type::Int),
+    ] {
+        engine
+            .register_host_function(builder, stub)
+            .expect("stdlib function registration is static");
+    }
+    let proc_res = Type::Result {
+        ok: Box::new(Type::Tuple(vec![Type::Int, Type::Str, Type::Str])),
+        err: Box::new(Type::Str),
+    };
+    for builder in [
+        HostFunctionBuilder::new("__nox_std_process_run", proc_res.clone())
             .param("program", Type::Str)
             .param("args", Type::Array(Box::new(Type::Str)))
             .param("stdin", Type::Str)
             .param("timeout_ms", Type::Int),
-            |_| Err(call_capability_required("process run", "process.run")),
-        )
-        .expect("stdlib function registration is static");
-    engine
-        .register_host_function(
-            HostFunctionBuilder::new(
-                "__nox_std_process_run_with",
-                Type::Result {
-                    ok: Box::new(Type::Tuple(vec![Type::Int, Type::Str, Type::Str])),
-                    err: Box::new(Type::Str),
-                },
-            )
+        HostFunctionBuilder::new("__nox_std_process_run_with", proc_res)
             .param("program", Type::Str)
             .param("args", Type::Array(Box::new(Type::Str)))
             .param("stdin", Type::Str)
@@ -9005,9 +8476,13 @@ fn register_lsp_process_stdlib(engine: &mut Engine) {
                 "env_pairs",
                 Type::Array(Box::new(Type::Tuple(vec![Type::Str, Type::Str]))),
             ),
-            |_| Err(call_capability_required("process run", "process.run")),
-        )
-        .expect("stdlib function registration is static");
+    ] {
+        engine
+            .register_host_function(builder, |_| {
+                Err(call_capability_required("process run", "process.run"))
+            })
+            .expect("stdlib function registration is static");
+    }
 }
 
 fn register_array_stdlib(engine: &mut Engine) {

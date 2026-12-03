@@ -94,6 +94,9 @@ smoke_cli_asset() {
     bin="$dir/bin/nox"
     [ -x "$bin" ] || fail "CLI asset $asset is missing executable bin/nox"
     [ -f "$dir/examples/hello.nox" ] || fail "CLI asset $asset is missing examples/hello.nox"
+    for doc in LICENSE README.md README_zh_CN.md CHANGELOG.md; do
+        [ -f "$dir/$doc" ] || fail "CLI asset $asset is missing $doc"
+    done
 
     if can_run_target "$target"; then
         "$bin" --version </dev/null | grep -x "nox $VERSION" >/dev/null || fail "CLI asset $asset reports wrong version"
@@ -111,6 +114,9 @@ smoke_embed_asset() {
     target=$3
     [ -f "$dir/include/nox_core.h" ] || fail "embed asset $asset is missing include/nox_core.h"
     [ -d "$dir/lib" ] || fail "embed asset $asset is missing lib/"
+    for doc in LICENSE README.md README_zh_CN.md CHANGELOG.md; do
+        [ -f "$dir/$doc" ] || fail "embed asset $asset is missing $doc"
+    done
     lib=$(find "$dir/lib" -maxdepth 1 \( -name 'libnox_core.so' -o -name 'libnox_core.dylib' \) -print | head -n 1)
     [ -n "$lib" ] || fail "embed asset $asset is missing libnox_core dynamic library"
 
@@ -200,6 +206,9 @@ fi
 SH
     chmod +x "$tmp/$cli_base/bin/nox"
     printf '21 + 21;\n' > "$tmp/$cli_base/examples/hello.nox"
+    for doc in LICENSE README.md README_zh_CN.md CHANGELOG.md; do
+        printf '%s\n' "$doc" > "$tmp/$cli_base/$doc"
+    done
     (cd "$tmp" && tar czf "$cli_base.tar.gz" "$cli_base" && sha256sum "$cli_base.tar.gz" > "$cli_base.sha256")
     rm -rf "$tmp/$cli_base"
 
@@ -207,6 +216,9 @@ SH
     mkdir -p "$tmp/$embed_base/include" "$tmp/$embed_base/lib"
     printf '/* self-test header */\n' > "$tmp/$embed_base/include/nox_core.h"
     printf 'self-test lib\n' > "$tmp/$embed_base/lib/libnox_core.so"
+    for doc in LICENSE README.md README_zh_CN.md CHANGELOG.md; do
+        printf '%s\n' "$doc" > "$tmp/$embed_base/$doc"
+    done
     (cd "$tmp" && tar czf "$embed_base.tar.gz" "$embed_base" && sha256sum "$embed_base.tar.gz" > "$embed_base.sha256")
     rm -rf "$tmp/$embed_base"
 
@@ -217,6 +229,19 @@ SH
         NOX_RELEASE_ASSET_SMOKE_RUN=always \
         NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED=never \
         "$0" >/dev/null
+
+    # Missing required LICENSE or docs must fail smoke.
+    tar -xzf "$tmp/$cli_base.tar.gz" -C "$tmp"
+    rm -f "$tmp/$cli_base/LICENSE"
+    (cd "$tmp" && tar czf "$cli_base.tar.gz" "$cli_base" && sha256sum "$cli_base.tar.gz" > "$cli_base.sha256")
+    rm -rf "$tmp/$cli_base"
+    ! NOX_RELEASE_VERSION=0.0.5 \
+        NOX_RELEASE_TAG=v0.0.5 \
+        NOX_RELEASE_ASSET_DIR="$tmp" \
+        NOX_RELEASE_ASSET_MANIFEST="$manifest" \
+        NOX_RELEASE_ASSET_SMOKE_RUN=never \
+        NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED=never \
+        "$0" >/dev/null 2>/dev/null || fail "self-test accepted CLI tarball missing LICENSE"
 
     printf 'changed\n' >> "$tmp/$cli_base.tar.gz"
     ! NOX_RELEASE_VERSION=0.0.5 \

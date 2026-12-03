@@ -630,3 +630,65 @@ fn type_checker_handles_large_independent_mismatches_without_panicking() {
         .iter()
         .all(|diagnostic| diagnostic.code == "type.mismatch"));
 }
+
+#[test]
+fn parser_rejects_deep_await_type_pattern_assignment_and_else_if_chains() {
+    for source in [
+        format!(
+            "async fn f() -> int {{ return {}1; }}",
+            "await ".repeat(200)
+        ),
+        format!("let x: {}int{} = [];", "[".repeat(200), "]".repeat(200)),
+        format!(
+            "let {}x{} = none else {{}};",
+            "some(".repeat(200),
+            ")".repeat(200)
+        ),
+        format!("{}1;", "a = ".repeat(200)),
+        format!(
+            "if (true) {{}} {} else {{}}",
+            " else if (false) {}".repeat(200)
+        ),
+    ] {
+        let tokens = lex(&source).unwrap();
+        let err = parse(tokens).unwrap_err();
+        assert_eq!(err.code, "parse.nesting-depth", "{source}");
+    }
+}
+
+#[test]
+fn formatter_preserves_index_assign_container_precedence() {
+    let mut engine = Engine::new();
+    let assign_source = r#"
+let a: [int] = [1];
+let b: [int] = [2];
+(a = b)[0] = 9;
+a[0];
+"#;
+    let before = engine.eval(assign_source).unwrap();
+    let formatted = engine.format_source(assign_source).unwrap();
+    assert!(formatted.contains("(a = b)[0] = 9;"), "{formatted}");
+    assert_eq!(engine.format_source(&formatted).unwrap(), formatted);
+    engine.check(&formatted).unwrap();
+    assert_eq!(engine.eval(&formatted).unwrap(), before);
+
+    let await_source = r#"
+async fn rows() -> [int] {
+    return [21, 22];
+}
+async fn update() -> int {
+    (await rows())[0] = 9;
+    return 1;
+}
+await update();
+"#;
+    let formatted_await = engine.format_source(await_source).unwrap();
+    assert!(
+        formatted_await.contains("(await rows())[0] = 9;"),
+        "{formatted_await}"
+    );
+    assert_eq!(
+        engine.format_source(&formatted_await).unwrap(),
+        formatted_await
+    );
+}

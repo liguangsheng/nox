@@ -4,6 +4,10 @@
 - 日期：2026-05-23
 - 涉及：堆 / 性能 / 运行时
 
+后续修订（CORR-021）：脚本可通过可变容器形成强引用环，现有实现已加入孤立容器环
+回收。保留 `Rc` 表示，仍不引入 arena handle 或全堆 tracing GC。下文是原始决策；
+当前实现见 [堆与对象生命周期设计](../heap-design.md)。
+
 ## 背景
 
 阶段 33 性能工程要求评估 GC/heap 策略：是否需要 cycle collector、arena handle 或

@@ -28,14 +28,17 @@ Strict `release-audit.sh` and `release-cutover-check.sh` require an authenticate
 `gh` with Actions read access. Set `NOX_RELEASE_CI_EVIDENCE` to a run ID or a run
 URL for `origin`. The run must report success for `.github/workflows/ci.yml` on
 the release commit; tracked changes in the index or working tree also block the
-check. `release-cutover-check.sh` also verifies the local assets and build record.
+check. `release-cutover-check.sh` also verifies the local assets, build record, and
+executes `release-asset-smoke.sh` to record `nox-smoke-<tag>.json`.
 `release-cutover-status.sh` is an offline precheck, not proof of CI success.
 
 After upload, run `NOX_RELEASE_CI_EVIDENCE=<run> NOX_RELEASE_ASSET_DIR=<dir>
 scripts/release-audit.sh --published` (as one command). This mode requires
 `gh` access to the Release and Git tag. It verifies that the remote tag resolves
-to the audited commit and that each required archive and sidecar has the digest
-recorded by the builder. A missing asset or unavailable digest fails the check.
+to the audited commit, that `nox-build-<tag>.json` and `nox-smoke-<tag>.json`
+match the audited commit and local files, and that each required archive and
+sidecar has the recorded digest on the published Release. A missing asset,
+missing smoke record, or unavailable digest fails the check.
 The default audit mode does not verify published assets.
 
 ## Current Checkpoint State
@@ -72,8 +75,10 @@ The builder checks for filename conflicts before compiling and publishes files
 only after all requested targets finish. It never overwrites existing files;
 if a planned filename already exists, use a fresh output directory. Each
 `.sha256` must contain exactly one record for its matching
-`.tar.gz` basename. Keep the generated `nox-build-<tag>.json` in the same directory
-for the final check. It records the build commit and file digests; do not upload it.
+`.tar.gz` basename. Keep the generated `nox-build-<tag>.json` and
+`nox-smoke-<tag>.json` in the same directory for the final check; they record
+the build commit, asset digests, and local smoke verification—do not upload
+them.
 
 `scripts/release-asset-manifest.sh --json` prints the same required assets with
 machine-readable `kind`, `target`, `commitment`, and `c_abi_smoke_required`
