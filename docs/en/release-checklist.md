@@ -30,7 +30,8 @@ URL for `origin`. The run must report success for `.github/workflows/ci.yml` on
 the release commit; tracked changes in the index or working tree also block the
 check. `release-cutover-check.sh` also verifies the local assets, build record, and
 executes `release-asset-smoke.sh` to record `nox-smoke-<tag>.json`.
-`release-cutover-status.sh` is an offline precheck, not proof of CI success.
+`release-cutover-status.sh` checks local assets and the build record. It does
+not verify the remote CI run or execute artifact smoke tests.
 
 After upload, run `NOX_RELEASE_CI_EVIDENCE=<run> NOX_RELEASE_ASSET_DIR=<dir>
 scripts/release-audit.sh --published` (as one command). This mode requires

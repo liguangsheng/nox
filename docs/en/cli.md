@@ -235,7 +235,7 @@ same open document, plus exported top-level declarations reached through
 references. Cross-file definition lookup follows manifest `modules.source_dirs`
 and open-document overlays, but deliberately returns `null` for virtual stdlib
 modules and external dependency modules. Rename is limited to current-file top-level symbols; prepare/rename
-return `null` when a same-name local declaration, parameter, or potentially
+return `null` when a same-name local declaration, parameter, record field, or potentially
 interpolated reference would make the edit unsafe. Cross-file rename, generated/codegen source maps, watch mode, and
 daemon mode are not exposed as capabilities. The LSP continues to run as the
 integrated `nox lsp` subcommand; there is no separate LSP binary or package.

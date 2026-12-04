@@ -57,7 +57,8 @@ nox --version
 nox run ./nox-cli-v0.0.7-x86_64-unknown-linux-gnu/examples/hello.nox
 ```
 
-下载并校验嵌入式 SDK 包：
+下载并校验嵌入式 SDK 包。`v0.0.7` 归档早于独立示例修复，编译前需将随包示例的头文件
+引用改为 `#include "nox_core.h"`。当前源码打包的 SDK 不需要这一步：
 
 ```sh
 curl -LO https://github.com/liguangsheng/nox/releases/download/v0.0.7/nox-embed-v0.0.7-x86_64-unknown-linux-gnu.tar.gz

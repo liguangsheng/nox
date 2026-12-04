@@ -167,14 +167,7 @@ for TARGET_TRIPLE in $TARGET_TRIPLES; do
 
     EMBED_NAME="nox-embed-$TAG-$TARGET_TRIPLE"
     EMBED_DIR="$STAGE/$EMBED_NAME"
-    mkdir -p "$EMBED_DIR/lib" "$EMBED_DIR/include" "$EMBED_DIR/examples/embed"
-    cp "$LIB" "$EMBED_DIR/lib/$(basename "$LIB")"
-    cp "$WORKTREE/crates/nox_core/include/nox_core.h" "$EMBED_DIR/include/nox_core.h"
-    cp "$WORKTREE/examples/embed/c_embedding.c" "$EMBED_DIR/examples/embed/c_embedding.c"
-    cp "$WORKTREE/LICENSE" "$EMBED_DIR/LICENSE"
-    cp "$WORKTREE/README.md" "$EMBED_DIR/README.md"
-    cp "$WORKTREE/README_zh_CN.md" "$EMBED_DIR/README_zh_CN.md"
-    cp "$WORKTREE/CHANGELOG.md" "$EMBED_DIR/CHANGELOG.md"
+    stage_embed_sdk "$WORKTREE" "$LIB" "$EMBED_DIR"
 
     (cd "$STAGE" && tar czf "$EMBED_NAME.tar.gz" "$EMBED_NAME")
     (cd "$STAGE" && sha256sum "$EMBED_NAME.tar.gz" > "$EMBED_NAME.sha256")

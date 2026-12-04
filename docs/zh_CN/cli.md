@@ -607,7 +607,7 @@ diagnostics、definition、rename、formatting 或 semantic tokens 重映射到�
 `modules.source_dirs` 并复用 open-document overlay；虚拟 stdlib module 会保守返回
 `null`，external dependency module 也会保守返回 `null`。当前不解析局部变量作用域。
 `textDocument/prepareRename` 和 `textDocument/rename` 只支持当前文件顶层 symbol；如果同名
-局部声明、参数或插值可能使编辑不完整时，prepare/rename 返回 `null`。当前不做跨文件 rename。
+局部声明、参数、record 字段或插值可能使编辑不安全时，prepare/rename 返回 `null`。当前不做跨文件 rename。
 `workspace/symbol` 返回项目内顶层 `fn`、`record`、`enum`、`trait` 和 `type` 声明；发现
 manifest 时按 `modules.source_dirs` 扫描 `.nox` 文件，并合并已打开文档 overlay。
 workspace symbol 和项目顶层 completion 复用 LSP 进程内 symbol graph cache；`didOpen` 与

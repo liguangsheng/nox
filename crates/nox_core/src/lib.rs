@@ -2063,6 +2063,27 @@ enum BinaryOp {
     LessEqual,
 }
 
+impl BinaryOp {
+    fn precedence(self) -> u8 {
+        match self {
+            Self::Or => 2,
+            Self::And => 3,
+            Self::BitOr => 4,
+            Self::BitXor => 5,
+            Self::BitAnd => 6,
+            Self::Equal | Self::NotEqual => 7,
+            Self::Greater
+            | Self::GreaterEqual
+            | Self::Less
+            | Self::LessEqual
+            | Self::RangeLessThan => 8,
+            Self::ShiftLeft | Self::ShiftRight => 9,
+            Self::Add | Self::Subtract => 10,
+            Self::Multiply | Self::Divide => 11,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Null,
@@ -2764,6 +2785,11 @@ type HostCallback = dyn Fn(&[Value]) -> Result<Value, Diagnostic>;
 type ModuleLoader<'a> = dyn Fn(&str) -> Result<ModuleSource, Diagnostic> + 'a;
 type TaskAwaiter = dyn Fn(Span) -> Result<Value, Diagnostic>;
 
+enum ModuleLoaderProvider {
+    Shared(Rc<ModuleLoader<'static>>),
+    Scoped(Box<dyn Fn() -> Rc<ModuleLoader<'static>>>),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProfileReport {
     pub functions: BTreeMap<String, FunctionProfile>,
@@ -3221,7 +3247,7 @@ impl Default for Session {
 #[derive(Default)]
 pub struct Engine {
     host_functions: HashMap<String, HostFunction>,
-    module_loader: Option<Rc<ModuleLoader<'static>>>,
+    module_loader: Option<ModuleLoaderProvider>,
     test_output_snapshot: Option<Rc<dyn Fn() -> (String, String)>>,
     instruction_budget: Option<usize>,
     max_call_stack_depth: Option<usize>,
@@ -3350,7 +3376,26 @@ impl Engine {
     where
         F: Fn(&str) -> Result<ModuleSource, Diagnostic> + 'static,
     {
-        self.module_loader = Some(Rc::new(loader));
+        self.module_loader = Some(ModuleLoaderProvider::Shared(Rc::new(loader)));
+    }
+
+    /// Build a fresh loader for each import resolution, so its cache cannot outlive the operation.
+    #[doc(hidden)]
+    pub fn set_module_source_loader_factory<F, L>(&mut self, factory: F)
+    where
+        F: Fn() -> L + 'static,
+        L: Fn(&str) -> Result<ModuleSource, Diagnostic> + 'static,
+    {
+        self.module_loader = Some(ModuleLoaderProvider::Scoped(Box::new(move || {
+            Rc::new(factory())
+        })));
+    }
+
+    fn module_loader_for_resolution(&self) -> Option<Rc<ModuleLoader<'static>>> {
+        self.module_loader.as_ref().map(|provider| match provider {
+            ModuleLoaderProvider::Shared(loader) => loader.clone(),
+            ModuleLoaderProvider::Scoped(factory) => factory(),
+        })
     }
 
     pub fn set_test_output_snapshot<F>(&mut self, snapshot: F)
@@ -3588,7 +3633,8 @@ impl Engine {
     }
 
     pub fn check_diagnostics(&mut self, source: &str) -> Result<(), Vec<Diagnostic>> {
-        self.check_diagnostics_inner(source, self.module_loader.as_deref())
+        let loader = self.module_loader_for_resolution();
+        self.check_diagnostics_inner(source, loader.as_deref())
     }
 
     /// Check with a loader that is used only for this call.
@@ -3666,12 +3712,55 @@ impl Engine {
         Ok(formatted)
     }
 
+    /// Identify lexical candidates for a conservative single-file rename.
+    /// With a declaration offset, reject occurrences that can bind another name.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn local_rename_spans(
+        source: &str,
+        name: &str,
+        declaration_offset: Option<usize>,
+    ) -> Option<Vec<Span>> {
+        let tokens = lex(source).ok()?;
+        let mut spans = Vec::new();
+        let mut binding_end = None;
+        for (index, token) in tokens.iter().enumerate() {
+            let previous = index.checked_sub(1).map(|prev| &tokens[prev].kind);
+            if let Some(TokenKind::Let | TokenKind::Const) = previous {
+                binding_end = match token.kind {
+                    TokenKind::LeftBrace => Some(TokenKind::RightBrace),
+                    TokenKind::LeftParen => Some(TokenKind::RightParen),
+                    _ => None,
+                };
+            } else if binding_end.as_ref() == Some(&token.kind) {
+                binding_end = None;
+            }
+            let TokenKind::Identifier(identifier) = &token.kind else {
+                continue;
+            };
+            if identifier != name || matches!(previous, Some(TokenKind::Dot)) {
+                continue;
+            }
+            let followed_by_colon = tokens
+                .get(index + 1)
+                .is_some_and(|next| next.kind == TokenKind::Colon);
+            if declaration_offset.is_some_and(|offset| offset != token.span.start)
+                && (binding_end.is_some() || followed_by_colon)
+            {
+                return None;
+            }
+            spans.push(token.span);
+        }
+        Some(spans)
+    }
+
     pub fn hover_type(
         &mut self,
         source: &str,
         byte_offset: usize,
     ) -> Result<Option<Type>, Diagnostic> {
-        self.hover_type_inner(source, byte_offset, self.module_loader.as_deref())
+        let loader = self.module_loader_for_resolution();
+        self.hover_type_inner(source, byte_offset, loader.as_deref())
     }
 
     /// Resolve a hover with a loader that is used only for this call.
@@ -3715,7 +3804,8 @@ impl Engine {
         module: Module,
         sources: &mut SourceMap,
     ) -> Result<BytecodeModule, Diagnostic> {
-        let module = Self::resolve_imports(module, sources, self.module_loader.as_deref())?;
+        let loader = self.module_loader_for_resolution();
+        let module = Self::resolve_imports(module, sources, loader.as_deref())?;
         TypeChecker::new_with_hosts(&self.host_functions).check_module(&module)?;
         compile_verified(&module)
     }
@@ -5253,22 +5343,7 @@ fn expr_precedence(expr: &Expr) -> u8 {
         ExprKind::Assign { .. }
         | ExprKind::IndexAssign { .. }
         | ExprKind::FunctionLiteral { .. } => 1,
-        ExprKind::Binary { op, .. } => match op {
-            BinaryOp::Or => 2,
-            BinaryOp::And => 3,
-            BinaryOp::BitOr => 4,
-            BinaryOp::BitXor => 5,
-            BinaryOp::BitAnd => 6,
-            BinaryOp::Equal | BinaryOp::NotEqual => 7,
-            BinaryOp::Greater
-            | BinaryOp::GreaterEqual
-            | BinaryOp::Less
-            | BinaryOp::LessEqual
-            | BinaryOp::RangeLessThan => 8,
-            BinaryOp::ShiftLeft | BinaryOp::ShiftRight => 9,
-            BinaryOp::Add | BinaryOp::Subtract => 10,
-            BinaryOp::Multiply | BinaryOp::Divide => 11,
-        },
+        ExprKind::Binary { op, .. } => op.precedence(),
         ExprKind::Unary { .. } | ExprKind::Await { .. } => 12,
         ExprKind::Call { .. }
         | ExprKind::Index { .. }

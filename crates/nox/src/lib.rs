@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, Ref, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
     io::Read,
@@ -35,13 +35,27 @@ pub(crate) use crypto::{
 
 use manifest::{validate_lockfile_for_manifest, Lockfile, Manifest};
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct ExternalModuleDependency {
     name: String,
     cache_path: PathBuf,
     resolved: String,
     content_hash: String,
-    verified: Rc<Cell<bool>>,
+}
+
+#[derive(Default)]
+pub(crate) struct ExternalModuleScope {
+    dependencies: Rc<[ExternalModuleDependency]>,
+    verified: Vec<Cell<bool>>,
+}
+
+impl ExternalModuleScope {
+    pub(crate) fn new(dependencies: Rc<[ExternalModuleDependency]>) -> Self {
+        Self {
+            verified: vec![Cell::new(false); dependencies.len()],
+            dependencies,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -878,7 +892,7 @@ impl Runtime {
         let (search_paths, external_modules) = if filesystem {
             import_context_for_base(base)?
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), ExternalModuleScope::default())
         };
         Ok(move |specifier: &str| {
             load_module_source_inner(
@@ -924,23 +938,24 @@ impl Runtime {
 
     #[cfg(test)]
     fn set_import_base(&mut self, base: PathBuf, search_paths: Vec<PathBuf>) {
-        self.set_import_base_with_external(base, search_paths, Vec::new());
+        self.set_import_base_with_external(base, search_paths, Rc::default());
     }
 
     fn set_import_base_with_external(
         &mut self,
         base: PathBuf,
         search_paths: Vec<PathBuf>,
-        external_modules: Vec<ExternalModuleDependency>,
+        external_modules: Rc<[ExternalModuleDependency]>,
     ) {
-        self.engine.set_module_source_loader(move |specifier| {
-            load_module_source(
-                specifier,
-                &base,
-                &search_paths,
-                &HashMap::new(),
-                &external_modules,
-            )
+        let import_paths = Rc::new((base, search_paths));
+        self.engine.set_module_source_loader_factory(move || {
+            let import_paths = import_paths.clone();
+            let scope = ExternalModuleScope::new(external_modules.clone());
+            let overlay = HashMap::new();
+            move |specifier: &str| {
+                let (base, search_paths) = import_paths.as_ref();
+                load_module_source(specifier, base, search_paths, &overlay, &scope)
+            }
         });
     }
 }
@@ -950,7 +965,7 @@ pub(crate) fn load_module_source(
     base: &Path,
     search_paths: &[PathBuf],
     overlay: &HashMap<PathBuf, String>,
-    external_modules: &[ExternalModuleDependency],
+    external_modules: &ExternalModuleScope,
 ) -> Result<ModuleSource, Diagnostic> {
     load_module_source_inner(
         specifier,
@@ -967,7 +982,7 @@ fn load_module_source_inner(
     base: &Path,
     search_paths: &[PathBuf],
     overlay: &HashMap<PathBuf, String>,
-    external_modules: &[ExternalModuleDependency],
+    external_modules: &ExternalModuleScope,
     filesystem: bool,
 ) -> Result<ModuleSource, Diagnostic> {
     if let Some(source) = std_module_source(specifier)? {
@@ -995,24 +1010,22 @@ fn read_module_source(path: &Path) -> Result<ModuleSource, Diagnostic> {
     read_module(path).map(|text| ModuleSource::new(path.to_string_lossy(), text))
 }
 
-fn import_context_for_base(
-    base: &Path,
-) -> Result<(Vec<PathBuf>, Vec<ExternalModuleDependency>), Diagnostic> {
+fn import_context_for_base(base: &Path) -> Result<(Vec<PathBuf>, ExternalModuleScope), Diagnostic> {
     let probe = base.join("probe.nox");
     match Manifest::discover(&probe)? {
         Some(manifest) => Ok((
             manifest.source_dirs(),
-            external_modules_for_manifest(&manifest)?,
+            ExternalModuleScope::new(external_modules_for_manifest(&manifest)?),
         )),
-        None => Ok((Vec::new(), Vec::new())),
+        None => Ok((Vec::new(), ExternalModuleScope::default())),
     }
 }
 
 pub(crate) fn external_modules_for_manifest(
     manifest: &Manifest,
-) -> Result<Vec<ExternalModuleDependency>, Diagnostic> {
+) -> Result<Rc<[ExternalModuleDependency]>, Diagnostic> {
     if manifest.dependencies.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Rc::default());
     }
 
     let validation = validate_lockfile_for_manifest(manifest);
@@ -1037,7 +1050,6 @@ pub(crate) fn external_modules_for_manifest(
             cache_path: cache_dir.join(dependency.cache_key),
             resolved: dependency.resolved,
             content_hash: dependency.content_hash,
-            verified: Rc::new(Cell::new(false)),
         })
         .collect())
 }
@@ -1057,14 +1069,16 @@ pub(crate) fn default_module_cache_dir() -> PathBuf {
 
 pub(crate) fn load_external_module(
     specifier: &str,
-    dependencies: &[ExternalModuleDependency],
+    scope: &ExternalModuleScope,
 ) -> Result<Option<String>, Diagnostic> {
     let Some((dependency_name, module_path)) = specifier.split_once('/') else {
         return Ok(None);
     };
-    let Some(dependency) = dependencies
+    let Some((dependency, verified)) = scope
+        .dependencies
         .iter()
-        .find(|dependency| dependency.name == dependency_name)
+        .zip(&scope.verified)
+        .find(|(dependency, _)| dependency.name == dependency_name)
     else {
         return Ok(None);
     };
@@ -1080,7 +1094,10 @@ pub(crate) fn load_external_module(
         )
         .with_code("module.cache-missing"));
     }
-    verify_external_module_hash(dependency)?;
+    if !verified.get() {
+        verify_external_module_hash(dependency)?;
+        verified.set(true);
+    }
     let object = format!("{}:{module_path}", dependency.resolved);
     let source = run_git_capture(
         &[
@@ -1125,9 +1142,8 @@ fn validate_external_module_path(specifier: &str, module_path: &str) -> Result<(
 }
 
 fn verify_external_module_hash(dependency: &ExternalModuleDependency) -> Result<(), Diagnostic> {
-    if dependency.verified.get() {
-        return Ok(());
-    }
+    #[cfg(test)]
+    tests::EXTERNAL_ARCHIVE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let archive = run_git_capture(
         &[
             "--git-dir",
@@ -1159,7 +1175,6 @@ fn verify_external_module_hash(dependency: &ExternalModuleDependency) -> Result<
         )
         .with_code("module.hash-mismatch"));
     }
-    dependency.verified.set(true);
     Ok(())
 }
 
@@ -1203,14 +1218,6 @@ fn call_capability_required(capability: &str, function: &str) -> Diagnostic {
     capability_required(capability, &format!("call {function}"))
 }
 
-fn check_filesystem_read(path: &Path, roots: &[PathBuf]) -> Result<(), Diagnostic> {
-    check_filesystem_access(path, roots, "read")
-}
-
-fn check_filesystem_write(path: &Path, roots: &[PathBuf]) -> Result<(), Diagnostic> {
-    check_filesystem_access(path, roots, "write")
-}
-
 fn check_filesystem_access(
     path: &Path,
     roots: &[PathBuf],
@@ -1220,7 +1227,18 @@ fn check_filesystem_access(
         return validate_runtime_path(path).map(|_| ());
     }
 
-    let target = normalize_runtime_path(path)?;
+    check_filesystem_target(path, &normalize_runtime_path(path)?, roots, operation)
+}
+
+fn check_filesystem_target(
+    path: &Path,
+    target: &Path,
+    roots: &[PathBuf],
+    operation: &str,
+) -> Result<(), Diagnostic> {
+    if roots.is_empty() {
+        return Ok(());
+    }
     for root in roots {
         let root = normalize_existing_root(root)?;
         if target.starts_with(&root) {
@@ -1315,87 +1333,57 @@ fn write_filesystem_bytes(
     path: &Path,
     roots: &[PathBuf],
     bytes: &[u8],
+    mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<Result<(), io::Error>, Diagnostic> {
     use std::io::Write as _;
 
-    check_filesystem_write(path, roots)?;
+    validate_runtime_path(path)?;
+    if write_mock_file(path, roots, bytes, mock_filesystem)? {
+        return Ok(Ok(()));
+    }
     if roots.is_empty() {
         return Ok(fs::write(path, bytes));
     }
 
-    let canonical_roots = roots
-        .iter()
-        .map(|root| normalize_existing_root(root))
-        .collect::<Result<Vec<_>, _>>()?;
-    let resolved = normalize_runtime_path(path)?;
-    if !canonical_roots
-        .iter()
-        .any(|root| resolved.starts_with(root))
-    {
-        return Err(permission_denied(format!(
-            "filesystem write permission denied for '{}'",
-            path.display()
-        )));
-    }
+    let (target, create) = match resolve_write_target(path) {
+        Ok(target) => target,
+        Err(err) => {
+            // Classify permission errors without writing to the fallback path.
+            check_filesystem_access(path, roots, "write")?;
+            return Ok(Err(err));
+        }
+    };
+    check_filesystem_target(path, &target, roots, "write")?;
+    Ok(fs::OpenOptions::new()
+        .write(true)
+        .truncate(!create)
+        .create_new(create)
+        .open(&target)
+        .and_then(|mut file| file.write_all(bytes)))
+}
 
-    match fs::symlink_metadata(&resolved) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(permission_denied(format!(
-                    "filesystem write permission denied for '{}' through symlink",
-                    path.display()
-                )));
-            }
-            let canonical = fs::canonicalize(&resolved).map_err(|_| {
-                permission_denied(format!(
-                    "filesystem write permission denied for '{}'",
-                    path.display()
-                ))
-            })?;
-            if !canonical_roots
-                .iter()
-                .any(|root| canonical.starts_with(root))
-            {
-                return Err(permission_denied(format!(
-                    "filesystem write permission denied for '{}'",
-                    path.display()
-                )));
-            }
-            Ok(fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&canonical)
-                .and_then(|mut file| file.write_all(bytes)))
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let Some(file_name) = resolved.file_name().map(|name| name.to_os_string()) else {
-                return Err(invalid_path(path));
-            };
-            let Some(parent) = resolved.parent() else {
-                return Err(invalid_path(path));
-            };
-            let canonical_parent = match fs::canonicalize(parent) {
-                Ok(parent) => parent,
-                Err(parent_err) => return Ok(Err(parent_err)),
-            };
-            let final_path = canonical_parent.join(file_name);
-            if !canonical_roots
-                .iter()
-                .any(|root| final_path.starts_with(root))
-            {
-                return Err(permission_denied(format!(
-                    "filesystem write permission denied for '{}'",
-                    path.display()
-                )));
-            }
-            Ok(fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&final_path)
-                .and_then(|mut file| file.write_all(bytes)))
-        }
-        Err(err) => Ok(Err(err)),
+fn resolve_write_target(path: &Path) -> io::Result<(PathBuf, bool)> {
+    let error = match fs::canonicalize(path) {
+        Ok(target) => return Ok((target, false)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => err,
+        Err(err) => return Err(err),
+    };
+    // file_name() drops trailing directory markers; the OS does not.
+    let Some(name) = path.file_name().filter(|name| {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .ends_with(name.as_encoded_bytes())
+    }) else {
+        return Err(error);
+    };
+    if !matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound) {
+        return Err(error);
     }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let parent = fs::canonicalize(parent.unwrap_or_else(|| Path::new(".")))?;
+    Ok((parent.join(name), true))
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
@@ -1461,31 +1449,37 @@ fn read_environment_map() -> Result<BTreeMap<String, Value>, Diagnostic> {
     Ok(entries)
 }
 
-fn read_text_result(path: &str, roots: &[PathBuf]) -> Result<Value, Diagnostic> {
-    let path_ref = Path::new(path);
-    check_filesystem_read(path_ref, roots)?;
-    Ok(match fs::read_to_string(path_ref) {
-        Ok(contents) => Value::ok(Type::Str, Type::Str, Value::string(contents)),
-        Err(err) => Value::err(
-            Type::Str,
-            Type::Str,
-            Value::string(format!("failed to read '{path}': {err}")),
-        ),
-    })
-}
-
 type MockFilesystemHandle = Rc<RefCell<Option<MockFilesystem>>>;
+
+#[inline(never)]
+fn filesystem_read_mock<'a>(
+    path: &Path,
+    roots: &[PathBuf],
+    handle: Option<&'a MockFilesystemHandle>,
+) -> Result<Option<(Ref<'a, MockFilesystem>, PathBuf)>, Diagnostic> {
+    let mock = handle.and_then(|handle| Ref::filter_map(handle.borrow(), Option::as_ref).ok());
+    if let Some(mock) = mock {
+        let target = normalize_runtime_path(path)?;
+        check_filesystem_target(path, &target, roots, "read")?;
+        Ok(Some((mock, target)))
+    } else {
+        check_filesystem_access(path, roots, "read")?;
+        Ok(None)
+    }
+}
 
 fn write_mock_file(
     path: &Path,
+    roots: &[PathBuf],
     contents: &[u8],
     mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<bool, Diagnostic> {
     let Some(mock_filesystem) = mock_filesystem else {
         return Ok(false);
     };
-    let normalized = normalize_runtime_path(path)?;
     if let Some(mock) = mock_filesystem.borrow_mut().as_mut() {
+        let normalized = normalize_runtime_path(path)?;
+        check_filesystem_target(path, &normalized, roots, "write")?;
         mock.write_file(normalized, contents.to_vec());
         return Ok(true);
     }
@@ -1498,30 +1492,22 @@ fn read_text_result_with_mock(
     mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<Value, Diagnostic> {
     let path_ref = Path::new(path);
-    check_filesystem_read(path_ref, roots)?;
-    if let Some(mock_filesystem) = mock_filesystem {
-        let normalized = normalize_runtime_path(path_ref)?;
-        if let Some(mock) = mock_filesystem.borrow().as_ref() {
-            return Ok(match mock.file(&normalized).map(|bytes| bytes.to_vec()) {
-                Some(bytes) => match String::from_utf8(bytes) {
-                    Ok(contents) => Value::ok(Type::Str, Type::Str, Value::string(contents)),
-                    Err(err) => Value::err(
-                        Type::Str,
-                        Type::Str,
-                        Value::string(format!("failed to read '{path}': {err}")),
-                    ),
-                },
-                None => Value::err(
-                    Type::Str,
-                    Type::Str,
-                    Value::string(format!(
-                        "failed to read '{path}': not found in mock filesystem"
-                    )),
-                ),
-            });
-        }
-    }
-    read_text_result(path, roots)
+    let contents =
+        if let Some((mock, target)) = filesystem_read_mock(path_ref, roots, mock_filesystem)? {
+            mock.file(&target)
+                .ok_or_else(|| "not found in mock filesystem".to_string())
+                .and_then(|bytes| String::from_utf8(bytes.to_vec()).map_err(|err| err.to_string()))
+        } else {
+            fs::read_to_string(path_ref).map_err(|err| err.to_string())
+        };
+    Ok(match contents {
+        Ok(contents) => Value::ok(Type::Str, Type::Str, Value::string(contents)),
+        Err(err) => Value::err(
+            Type::Str,
+            Type::Str,
+            Value::string(format!("failed to read '{path}': {err}")),
+        ),
+    })
 }
 
 fn read_text_with_mock(
@@ -1530,23 +1516,21 @@ fn read_text_with_mock(
     mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<Value, Diagnostic> {
     let path_ref = Path::new(path);
-    check_filesystem_read(path_ref, roots)?;
-    if let Some(mock_filesystem) = mock_filesystem {
-        let normalized = normalize_runtime_path(path_ref)?;
-        if let Some(mock) = mock_filesystem.borrow().as_ref() {
-            let Some(bytes) = mock.file(&normalized).map(|bytes| bytes.to_vec()) else {
-                return Err(Diagnostic::new(
-                    format!("failed to read '{path}': not found in mock filesystem"),
-                    Span { start: 0, end: 0 },
-                ));
-            };
-            return String::from_utf8(bytes).map(Value::string).map_err(|err| {
+    if let Some((mock, target)) = filesystem_read_mock(path_ref, roots, mock_filesystem)? {
+        let Some(bytes) = mock.file(&target) else {
+            return Err(Diagnostic::new(
+                format!("failed to read '{path}': not found in mock filesystem"),
+                Span { start: 0, end: 0 },
+            ));
+        };
+        return String::from_utf8(bytes.to_vec())
+            .map(Value::string)
+            .map_err(|err| {
                 Diagnostic::new(
                     format!("failed to read '{path}': {err}"),
                     Span { start: 0, end: 0 },
                 )
             });
-        }
     }
     fs::read_to_string(path_ref)
         .map(Value::string)
@@ -1564,14 +1548,8 @@ fn fs_exists(
     mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<Value, Diagnostic> {
     let path_ref = Path::new(path);
-    check_filesystem_read(path_ref, roots)?;
-    if let Some(mock_filesystem) = mock_filesystem {
-        let normalized = normalize_runtime_path(path_ref)?;
-        if let Some(mock) = mock_filesystem.borrow().as_ref() {
-            return Ok(Value::Bool(
-                mock.is_file(&normalized) || mock.is_dir(&normalized),
-            ));
-        }
+    if let Some((mock, target)) = filesystem_read_mock(path_ref, roots, mock_filesystem)? {
+        return Ok(Value::Bool(mock.is_file(&target) || mock.is_dir(&target)));
     }
     Ok(Value::Bool(path_ref.exists()))
 }
@@ -1582,12 +1560,8 @@ fn fs_is_file(
     mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<Value, Diagnostic> {
     let path_ref = Path::new(path);
-    check_filesystem_read(path_ref, roots)?;
-    if let Some(mock_filesystem) = mock_filesystem {
-        let normalized = normalize_runtime_path(path_ref)?;
-        if let Some(mock) = mock_filesystem.borrow().as_ref() {
-            return Ok(Value::Bool(mock.is_file(&normalized)));
-        }
+    if let Some((mock, target)) = filesystem_read_mock(path_ref, roots, mock_filesystem)? {
+        return Ok(Value::Bool(mock.is_file(&target)));
     }
     Ok(Value::Bool(path_ref.is_file()))
 }
@@ -1598,12 +1572,8 @@ fn fs_is_dir(
     mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<Value, Diagnostic> {
     let path_ref = Path::new(path);
-    check_filesystem_read(path_ref, roots)?;
-    if let Some(mock_filesystem) = mock_filesystem {
-        let normalized = normalize_runtime_path(path_ref)?;
-        if let Some(mock) = mock_filesystem.borrow().as_ref() {
-            return Ok(Value::Bool(mock.is_dir(&normalized)));
-        }
+    if let Some((mock, target)) = filesystem_read_mock(path_ref, roots, mock_filesystem)? {
+        return Ok(Value::Bool(mock.is_dir(&target)));
     }
     Ok(Value::Bool(path_ref.is_dir()))
 }
@@ -1614,22 +1584,18 @@ fn fs_list_dir(
     mock_filesystem: Option<&MockFilesystemHandle>,
 ) -> Result<Value, Diagnostic> {
     let path_ref = Path::new(path);
-    check_filesystem_read(path_ref, roots)?;
-    if let Some(mock_filesystem) = mock_filesystem {
-        let normalized = normalize_runtime_path(path_ref)?;
-        if let Some(mock) = mock_filesystem.borrow().as_ref() {
-            let entries = mock.list_dir(&normalized).map_err(|err| {
-                Diagnostic::new(
-                    format!("failed to list directory '{path}': {err}"),
-                    Span { start: 0, end: 0 },
-                )
-            })?;
-            return Ok(Value::ok(
-                Type::Array(Box::new(Type::Str)),
-                Type::Str,
-                Value::array(Type::Str, entries.into_iter().map(Value::string).collect()),
-            ));
-        }
+    if let Some((mock, target)) = filesystem_read_mock(path_ref, roots, mock_filesystem)? {
+        let entries = mock.list_dir(&target).map_err(|err| {
+            Diagnostic::new(
+                format!("failed to list directory '{path}': {err}"),
+                Span { start: 0, end: 0 },
+            )
+        })?;
+        return Ok(Value::ok(
+            Type::Array(Box::new(Type::Str)),
+            Type::Str,
+            Value::array(Type::Str, entries.into_iter().map(Value::string).collect()),
+        ));
     }
     let mut entries = Vec::new();
     for entry in fs::read_dir(path_ref).map_err(|err| {
@@ -1749,18 +1715,11 @@ fn register_fs_write_text_fn(
                 [Value::String(path), Value::String(contents)] => {
                     let path_ref = Path::new(path.as_ref());
                     let result = (|| {
-                        check_filesystem_write(path_ref, &filesystem_write_roots)?;
-                        if write_mock_file(
-                            path_ref,
-                            contents.as_ref().as_bytes(),
-                            mock_filesystem.as_ref(),
-                        )? {
-                            return Ok(Value::Null);
-                        }
                         write_filesystem_bytes(
                             path_ref,
                             &filesystem_write_roots,
                             contents.as_ref().as_bytes(),
+                            mock_filesystem.as_ref(),
                         )?
                         .map(|_| Value::Null)
                         .map_err(|err| {
@@ -2223,7 +2182,13 @@ fn install_std_module_aliases(
                 if !filesystem_read_allowed {
                     if let Some(events) = &trace_read_binary_events {
                         push_filesystem_trace_event(
-                            events, "read_binary", None, false, None, None, None,
+                            events,
+                            "read_binary",
+                            None,
+                            false,
+                            None,
+                            None,
+                            None,
                         );
                     }
                     return Err(call_capability_required("filesystem", "read_binary"));
@@ -2233,25 +2198,25 @@ fn install_std_module_aliases(
                         let result = (|| {
                             let ok_type = Type::Array(Box::new(Type::Int));
                             let path_ref = Path::new(path.as_ref());
-                            check_filesystem_read(path_ref, &filesystem_read_roots)?;
-                            if let Some(mock_filesystem) = &mock_filesystem_for_read_binary {
-                                let normalized = normalize_runtime_path(path_ref)?;
-                                if let Some(mock) = mock_filesystem.borrow().as_ref() {
-                                    return Ok(match mock.file(&normalized) {
-                                        Some(bytes) => Value::ok(
-                                            ok_type,
-                                            Type::Str,
-                                            bytes_vec_to_array(bytes.to_vec()),
-                                        ),
-                                        None => Value::err(
-                                            ok_type,
-                                            Type::Str,
-                                            Value::string(format!(
-                                                "failed to read '{path}': not found in mock filesystem"
-                                            )),
-                                        ),
-                                    });
-                                }
+                            if let Some((mock, target)) = filesystem_read_mock(
+                                path_ref,
+                                &filesystem_read_roots,
+                                mock_filesystem_for_read_binary.as_ref(),
+                            )? {
+                                return Ok(match mock.file(&target) {
+                                    Some(bytes) => Value::ok(
+                                        ok_type,
+                                        Type::Str,
+                                        bytes_vec_to_array(bytes.to_vec()),
+                                    ),
+                                    None => Value::err(
+                                        ok_type,
+                                        Type::Str,
+                                        Value::string(format!(
+                                            "failed to read '{path}': not found in mock filesystem"
+                                        )),
+                                    ),
+                                });
                             }
                             match fs::read(path_ref) {
                                 Ok(bytes) => {
@@ -2331,29 +2296,18 @@ fn install_std_module_aliases(
                             Ok(bytes) => {
                                 let path_ref = Path::new(path.as_ref());
                                 let bytes_len = bytes.len() as u64;
-                                let result = (|| {
-                                    check_filesystem_write(path_ref, &filesystem_write_roots)?;
-                                    if write_mock_file(
-                                        path_ref,
-                                        &bytes,
-                                        mock_filesystem_for_write_binary.as_ref(),
-                                    )? {
-                                        return Ok(Value::ok(ok_type, Type::Str, Value::Null));
-                                    }
-                                    match write_filesystem_bytes(
-                                        path_ref,
-                                        &filesystem_write_roots,
-                                        &bytes,
-                                    )? {
-                                        Ok(_) => Ok(Value::ok(ok_type, Type::Str, Value::Null)),
-                                        Err(err) => Ok(Value::err(
-                                            ok_type,
-                                            Type::Str,
-                                            Value::string(format!(
-                                                "failed to write '{path}': {err}"
-                                            )),
-                                        )),
-                                    }
+                                let result = (|| match write_filesystem_bytes(
+                                    path_ref,
+                                    &filesystem_write_roots,
+                                    &bytes,
+                                    mock_filesystem_for_write_binary.as_ref(),
+                                )? {
+                                    Ok(_) => Ok(Value::ok(ok_type, Type::Str, Value::Null)),
+                                    Err(err) => Ok(Value::err(
+                                        ok_type,
+                                        Type::Str,
+                                        Value::string(format!("failed to write '{path}': {err}")),
+                                    )),
                                 })();
                                 if let Some(events) = &trace_write_binary_events {
                                     let status = match &result {
@@ -2423,28 +2377,26 @@ fn install_std_module_aliases(
                     [Value::String(path)] => {
                         let result = (|| {
                             let path_ref = Path::new(path.as_ref());
-                            check_filesystem_read(path_ref, &filesystem_read_roots)?;
-                            if let Some(mock_filesystem) = &mock_filesystem_for_canonicalize {
-                                let normalized = normalize_runtime_path(path_ref)?;
-                                if let Some(mock) = mock_filesystem.borrow().as_ref() {
-                                    return Ok(if mock.is_file(&normalized)
-                                        || mock.is_dir(&normalized)
-                                    {
-                                        Value::ok(
-                                            Type::Str,
-                                            Type::Str,
-                                            Value::string(normalized.to_string_lossy().to_string()),
-                                        )
-                                    } else {
-                                        Value::err(
-                                            Type::Str,
-                                            Type::Str,
-                                            Value::string(format!(
-                                                "failed to canonicalize '{path}': not found in mock filesystem"
-                                            )),
-                                        )
-                                    });
-                                }
+                            if let Some((mock, target)) = filesystem_read_mock(
+                                path_ref,
+                                &filesystem_read_roots,
+                                mock_filesystem_for_canonicalize.as_ref(),
+                            )? {
+                                return Ok(if mock.is_file(&target) || mock.is_dir(&target) {
+                                    Value::ok(
+                                        Type::Str,
+                                        Type::Str,
+                                        Value::string(target.to_string_lossy().to_string()),
+                                    )
+                                } else {
+                                    Value::err(
+                                        Type::Str,
+                                        Type::Str,
+                                        Value::string(format!(
+                                            "failed to canonicalize '{path}': not found in mock filesystem"
+                                        )),
+                                    )
+                                });
                             }
                             match fs::canonicalize(path_ref) {
                                 Ok(resolved) => Ok(Value::ok(

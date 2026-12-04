@@ -28,6 +28,8 @@ cc -Inox-embed-v0.0.2-x86_64-unknown-linux-gnu/include \
 ```
 
 Public ABI expectations include stable enum values, explicit handle ownership, engine-owned error strings, and documented host callback boundaries.
+Owned compound handles remain readable after engine free. Release each handle,
+including handles returned by accessors, with its matching free function.
 Runtime async tasks belong to the `nox` crate, not `nox_core`; the C ABI does
 not expose task handles in this stage.
 
@@ -178,7 +180,10 @@ single-runtime sleep task table and explicit poll/cancel API.
 
 ## Heap Limits
 
-`nox_core::Engine` exposes optional memory guardrails for embedding hosts:
+`nox_core::Engine` exposes optional memory guardrails for embedding hosts.
+Engine teardown collects unreachable container cycles. A Rust `Value` that
+outlives the engine stays valid; release it before the engine if its cycles must
+be collected on teardown.
 
 ```rust
 let mut engine = nox_core::Engine::new();

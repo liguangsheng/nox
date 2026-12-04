@@ -18,6 +18,26 @@ verify_release_asset() (
         printf '%s *%s\n' "$digest" "$archive" | cmp -s - "$sidecar"
 )
 
+stage_embed_sdk() (
+    source=$1
+    library=$2
+    sdk=$3
+    mkdir -p "$sdk/lib" "$sdk/include" "$sdk/examples/embed"
+    cp "$library" "$sdk/lib/"
+    cp "$source/crates/nox_core/include/nox_core.h" "$sdk/include/"
+    cp "$source/examples/embed/c_embedding.c" "$sdk/examples/embed/"
+    for doc in LICENSE README.md README_zh_CN.md CHANGELOG.md; do
+        cp "$source/$doc" "$sdk/"
+    done
+)
+
+smoke_embed_example() (
+    cd -- "$1" || exit 1
+    "${CC:-cc}" -Iinclude examples/embed/c_embedding.c \
+        -Llib -lnox_core -Wl,-rpath,"$PWD/lib" -o "$2" || exit 1
+    "$2" </dev/null
+)
+
 require_absent_release_file() {
     if [ -e "$1" ] || [ -L "$1" ]; then
         printf 'release file already exists; choose a different output directory: %s\n' "$1" >&2

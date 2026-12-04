@@ -1267,6 +1267,42 @@ fn check_json_and_lsp_report_parser_code() {
 }
 
 #[test]
+fn lsp_recovers_after_ast_depth_diagnostic() {
+    let source = format!("1{};", " + 1".repeat(65));
+    let input = [
+        lsp_frame(&format!(
+            r#"{{"method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///depth.nox","text":"{}"}}}}}}"#,
+            json_escape(&source)
+        )),
+        lsp_frame(r#"{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///depth.nox"},"contentChanges":[{"text":"20 + 22;"}]}}"#),
+        lsp_frame(r#"{"id":2,"method":"shutdown"}"#),
+        lsp_frame(r#"{"method":"exit"}"#),
+    ]
+    .concat();
+    let mut child = nox_command()
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let diagnostic = stdout.find(r#""code":"parse.nesting-depth""#).unwrap();
+    assert!(
+        stdout[diagnostic..].contains(r#""diagnostics":[]"#),
+        "{stdout}"
+    );
+    assert!(stdout.contains(r#""id":2,"result":null"#), "{stdout}");
+}
+
+#[test]
 fn check_multiple_files_reports_all_failures() {
     let first = fixture("tests/fixtures/type-error.nox");
     let second = fixture("tests/fixtures/type-error-record-field-access.nox");
@@ -6828,6 +6864,43 @@ fn lsp_rename_renames_current_file_top_level_symbol() {
         2,
         "{stdout}"
     );
+}
+
+#[test]
+fn lsp_rename_declines_ambiguous_record_field_names() {
+    let source = "let score: int = 42;\nrecord Item { score // field\n: int, }\nlet item: Item = Item { score: score };\nitem . score;";
+    let input = [
+        lsp_frame(&format!(
+            r#"{{"method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///rename-field.nox","text":"{}"}}}}}}"#,
+            json_escape(source)
+        )),
+        lsp_frame(r#"{"id":2,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///rename-field.nox"},"position":{"line":0,"character":5}}}"#),
+        lsp_frame(r#"{"id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///rename-field.nox"},"position":{"line":0,"character":5},"newName":"points"}}"#),
+        lsp_frame(r#"{"id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///rename-field.nox"},"position":{"line":4,"character":8},"newName":"points"}}"#),
+        lsp_frame(r#"{"method":"exit"}"#),
+    ]
+    .concat();
+    let mut child = nox_command()
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for id in [2, 3, 4] {
+        assert!(
+            stdout.contains(&format!(r#""id":{id},"result":null"#)),
+            "{stdout}"
+        );
+    }
 }
 
 #[test]

@@ -1845,6 +1845,27 @@ fn c_abi_reports_task_kind_inside_container_and_catches_host_panic() {
     assert!(err.contains("host callback panicked"), "{err}");
 }
 
+pub(super) const CYCLIC_NODE: &str = r#"
+    record Node { links: map[str, Node], }
+    let links: map[str, Node] = {};
+    let node: Node = Node { links: links };
+    links["self"] = node;
+    node;
+"#;
+
+#[test]
+fn engine_drop_collects_low_watermark_cycles() {
+    let mut engine = Engine::new();
+    let Value::Record(record) = engine.eval(CYCLIC_NODE).unwrap() else {
+        panic!("expected a record");
+    };
+    let weak = Rc::downgrade(&record);
+    drop(record);
+    assert_eq!(engine.heap_object_count(), 2);
+    drop(engine);
+    assert!(weak.upgrade().is_none());
+}
+
 #[test]
 fn collect_garbage_reclaims_unreachable_container_cycles_while_keeping_live_ones() {
     let mut engine = Engine::new();

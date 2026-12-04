@@ -288,6 +288,12 @@ impl GcHeap {
     }
 }
 
+impl Drop for GcHeap {
+    fn drop(&mut self) {
+        self.collect_cycles();
+    }
+}
+
 fn address<T: ?Sized>(value: &Rc<T>) -> *const () {
     Rc::as_ptr(value).cast()
 }

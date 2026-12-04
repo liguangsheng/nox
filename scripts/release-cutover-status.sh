@@ -59,6 +59,14 @@ asset_ok() {
     verify_release_asset "$DIST" "$1" 2>/dev/null
 }
 
+check_build_record() {
+    if evidence=$(python3 -I -B scripts/release-asset-evidence.py local "$TAG" "$1" "$DIST" 2>&1); then
+        ok "$evidence"
+    else
+        missing "$evidence"
+    fi
+}
+
 if [ "${1:-}" = "--self-test" ]; then
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/nox-release-cutover-status.XXXXXX")
     trap 'rm -rf "$tmp" "$STATUS_FILE"' EXIT HUP INT TERM
@@ -76,6 +84,25 @@ if [ "${1:-}" = "--self-test" ]; then
         printf 'release cutover status: self-test accepted missing sha256 sidecar\n' >&2
         exit 1
     }
+
+    assets=$(NOX_RELEASE_TAG="$TAG" scripts/release-asset-manifest.sh)
+    while IFS= read -r asset; do
+        printf 'asset\n' > "$DIST/$asset.tar.gz"
+        (cd "$DIST" && sha256sum "$asset.tar.gz" > "$asset.sha256")
+    done <<EOF
+$assets
+EOF
+    test_commit=1111111111111111111111111111111111111111
+    other_commit=2222222222222222222222222222222222222222
+    failures=0
+    check_build_record "$test_commit"
+    [ "$failures" -eq 1 ]
+    python3 -I -B scripts/release-asset-evidence.py record "$TAG" "$test_commit" "$DIST"
+    check_build_record "$other_commit"
+    [ "$failures" -eq 2 ]
+    check_build_record "$test_commit"
+    [ "$failures" -eq 2 ]
+
     printf 'release cutover status: self-test ok\n'
     exit 0
 fi
@@ -98,10 +125,12 @@ else
     missing "worktree has source diffs; release-prep commit is still needed"
 fi
 
+release_commit=
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-    tag_commit=$(git rev-list -n 1 "$TAG")
+    tag_commit=$(git rev-list -n 1 "refs/tags/$TAG")
     head_commit=$(git rev-parse HEAD)
     if [ "$tag_commit" = "$head_commit" ]; then
+        release_commit=$head_commit
         ok "$TAG points at HEAD"
     else
         missing "$TAG points at $tag_commit, not HEAD $head_commit"
@@ -122,6 +151,8 @@ else
     missing "missing release asset directory $DIST"
 fi
 
+asset_failures_before=$failures
+assets=$(NOX_RELEASE_TAG="$TAG" scripts/release-asset-manifest.sh)
 while IFS= read -r asset; do
     if asset_ok "$asset"; then
         ok "asset verified: $asset"
@@ -129,8 +160,12 @@ while IFS= read -r asset; do
         missing "asset or sha256 sidecar missing/invalid: $asset"
     fi
 done <<EOF
-$(NOX_RELEASE_TAG="$TAG" scripts/release-asset-manifest.sh)
+$assets
 EOF
+
+if [ -n "$release_commit" ] && [ "$failures" -eq "$asset_failures_before" ]; then
+    check_build_record "$release_commit"
+fi
 
 if [ "$failures" -eq 0 ]; then
     if [ "$JSON" = "1" ]; then

@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../crates/nox_core/include/nox_core.h"
+#include "nox_core.h"
 
 typedef struct HostState {
     int64_t offset;

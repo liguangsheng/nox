@@ -657,6 +657,52 @@ fn parser_rejects_deep_await_type_pattern_assignment_and_else_if_chains() {
 }
 
 #[test]
+fn binary_precedence_and_left_associativity_survive_formatting() {
+    let mut engine = Engine::new();
+    for (source, expected) in [
+        ("20-5-2*3;", Value::Int(9)),
+        ("1<<2+1;", Value::Int(8)),
+        ("8|1^3&2;", Value::Int(11)),
+        ("false&&true||2+2<=4==true;", Value::Bool(true)),
+    ] {
+        assert_eq!(engine.eval(source).unwrap(), expected, "{source}");
+        let formatted = engine.format_source(source).unwrap();
+        assert_eq!(engine.eval(&formatted).unwrap(), expected, "{formatted}");
+    }
+}
+
+#[test]
+fn engine_entrypoints_bound_ast_depth() {
+    let mut engine = Engine::new();
+    let limit = parser::MAX_AST_DEPTH;
+    let supported = format!("1{};", " + 1".repeat(limit - 2));
+    let too_deep = format!("({}) * 2;", supported.trim_end_matches(';'));
+
+    engine.check(&supported).unwrap();
+    assert_eq!(
+        engine.eval(&supported).unwrap(),
+        Value::Int(limit as i64 - 1)
+    );
+    assert_eq!(engine.format_source(&supported).unwrap().trim(), supported);
+
+    assert_eq!(
+        engine.check(&too_deep).unwrap_err().code,
+        "parse.nesting-depth"
+    );
+    assert_eq!(
+        engine.eval(&too_deep).unwrap_err().code,
+        "parse.nesting-depth"
+    );
+    assert_eq!(
+        engine.format_source(&too_deep).unwrap_err().code,
+        "parse.nesting-depth"
+    );
+    let diagnostics = engine.check_diagnostics(&too_deep).unwrap_err();
+    assert_eq!(diagnostics[0].code, "parse.nesting-depth");
+    assert_eq!(engine.eval("20 + 22;").unwrap(), Value::Int(42));
+}
+
+#[test]
 fn formatter_preserves_index_assign_container_precedence() {
     let mut engine = Engine::new();
     let assign_source = r#"

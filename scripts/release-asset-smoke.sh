@@ -9,7 +9,6 @@ current_version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
 VERSION=${NOX_RELEASE_VERSION:-$current_version}
 TAG=${NOX_RELEASE_TAG:-"v$VERSION"}
 DIST=${NOX_RELEASE_ASSET_DIR:-"/tmp/nox-release-assets-$TAG"}
-CC=${CC:-cc}
 RUN_MODE=${NOX_RELEASE_ASSET_SMOKE_RUN:-auto}
 COMPILE_EMBED=${NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED:-auto}
 
@@ -113,6 +112,7 @@ smoke_embed_asset() {
     dir=$2
     target=$3
     [ -f "$dir/include/nox_core.h" ] || fail "embed asset $asset is missing include/nox_core.h"
+    [ -f "$dir/examples/embed/c_embedding.c" ] || fail "embed asset $asset is missing examples/embed/c_embedding.c"
     [ -d "$dir/lib" ] || fail "embed asset $asset is missing lib/"
     for doc in LICENSE README.md README_zh_CN.md CHANGELOG.md; do
         [ -f "$dir/$doc" ] || fail "embed asset $asset is missing $doc"
@@ -127,30 +127,8 @@ smoke_embed_asset() {
     [ "$COMPILE_EMBED" = auto ] || fail "NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED must be auto or never"
 
     if can_run_target "$target"; then
-        c_file="$TMP_ROOT/$asset-c-smoke.c"
-        exe="$TMP_ROOT/$asset-c-smoke"
-        cat >"$c_file" <<'C'
-#include <stdint.h>
-#include <stdio.h>
-#include "nox_core.h"
-
-int main(void) {
-    NoxCoreEngine *engine = nox_core_engine_new();
-    if (engine == NULL) {
-        return 1;
-    }
-    NoxCoreValue value = {0};
-    NoxCoreStatus status = nox_core_engine_eval(engine, "21 + 21;", &value);
-    if (status != NOX_CORE_OK || value.kind != NOX_CORE_VALUE_INT || value.int_value != 42) {
-        nox_core_engine_free(engine);
-        return 1;
-    }
-    nox_core_engine_free(engine);
-    return 0;
-}
-C
-        "$CC" -I"$dir/include" "$c_file" -L"$dir/lib" -lnox_core -Wl,-rpath,"$dir/lib" -o "$exe"
-        "$exe" </dev/null
+        smoke_embed_example "$dir" "$TMP_ROOT/$asset-c-smoke" >/dev/null ||
+            fail "embed asset $asset could not compile or run its C example"
         printf 'release asset smoke: embed C ABI ok: %s\n' "$asset"
     else
         printf 'release asset smoke: embed C ABI skipped for non-host target: %s\n' "$asset"
@@ -213,7 +191,8 @@ SH
     rm -rf "$tmp/$cli_base"
 
     embed_base=nox-embed-v0.0.5-self-test-target
-    mkdir -p "$tmp/$embed_base/include" "$tmp/$embed_base/lib"
+    mkdir -p "$tmp/$embed_base/include" "$tmp/$embed_base/lib" "$tmp/$embed_base/examples/embed"
+    cp examples/embed/c_embedding.c "$tmp/$embed_base/examples/embed/"
     printf '/* self-test header */\n' > "$tmp/$embed_base/include/nox_core.h"
     printf 'self-test lib\n' > "$tmp/$embed_base/lib/libnox_core.so"
     for doc in LICENSE README.md README_zh_CN.md CHANGELOG.md; do
@@ -229,6 +208,24 @@ SH
         NOX_RELEASE_ASSET_SMOKE_RUN=always \
         NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED=never \
         "$0" >/dev/null
+
+    tar -xzf "$tmp/$embed_base.tar.gz" -C "$tmp"
+    rm -f "$tmp/$embed_base/examples/embed/c_embedding.c"
+    (cd "$tmp" && tar czf "$embed_base.tar.gz" "$embed_base" && sha256sum "$embed_base.tar.gz" > "$embed_base.sha256")
+    rm -rf "$tmp/$embed_base"
+    if error=$(NOX_RELEASE_VERSION=0.0.5 \
+        NOX_RELEASE_TAG=v0.0.5 \
+        NOX_RELEASE_ASSET_DIR="$tmp" \
+        NOX_RELEASE_ASSET_MANIFEST="$embed_base" \
+        NOX_RELEASE_ASSET_SMOKE_RUN=never \
+        NOX_RELEASE_ASSET_SMOKE_COMPILE_EMBED=never \
+        "$0" 2>&1); then
+        fail "self-test accepted SDK without its C example"
+    fi
+    case "$error" in
+        *'missing examples/embed/c_embedding.c'*) ;;
+        *) fail "self-test got unexpected SDK error: $error" ;;
+    esac
 
     # Missing required LICENSE or docs must fail smoke.
     tar -xzf "$tmp/$cli_base.tar.gz" -C "$tmp"

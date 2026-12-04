@@ -6,11 +6,16 @@
 
 ## [未发布]
 
+- 修复：编译、格式化和 LSP 共用语法树结构深度上限，超限返回 `parse.nesting-depth`。
+- 修复：销毁小型嵌入引擎也会回收孤立容器环；拥有型 C 复合值句柄在引擎释放后仍可读取，最后一个句柄负责最终回收。
+- 修复：未启用文件系统 mock 时，悬空符号链接沿用正常不可用文件的返回值。LSP 遇到可能与 record 字段混淆的改名时拒绝生成编辑。
+- 发布：在解包布局中编译并运行随 SDK 交付的 C 示例；离线发布预检核对构建记录与当前提交及制品摘要。
+
 - 修复：打印 `IndexAssign` 容器时保留后缀分组并在格式化写回前核对 AST 等价；`Parser` 的 `await`、类型、模式、赋值与 `else if` 链补齐深度上限。
 - 修复：`GcHeap` 在垃圾回收与配额检查时回收孤立的可变容器强引用环；`to_int` 拒绝舍入为 `2^63` 的越界 `float`。
-- 修复：`std/toml` 和 `std/yaml` 限制嵌套深度。配置写入白名单时，文件写入使用校验后的路径，拒绝悬空或指向白名单外的符号链接。LSP 拒绝改名为关键字或已有绑定名。
+- 修复：`std/toml` 和 `std/yaml` 限制嵌套深度。配置写入白名单时，文件写入拒绝悬空或越界的符号链接，并保留原请求的路径错误。LSP 拒绝改名为关键字或已有绑定名。
 - 兼容性：`crates/nox_core/include/nox_core.h` 补齐 `NOX_CORE_VALUE_TASK = 14`，全部 `extern "C"` 入口加入 panic 捕获边界。
-- 性能与文档：同一外部依赖的多个子模块导入在同次检查/运行周期内复用哈希校验；同步 `README` 与手册中 `RuntimePermissions::cli()` 的只读权限说明。
+- 性能与文档：同一依赖的子模块在一次导入解析中只校验一次归档摘要，下一次解析重新校验。同步 `README` 与手册中 `RuntimePermissions::cli()` 的只读权限说明。
 - 发布：仓库根目录新增 `LICENSE`，主目标 CLI 与 Embed 发布包均纳入 `LICENSE`、README 与 `CHANGELOG`；`.github/workflows/ci.yml` 纳入 `release-gate.sh` 与 `local-dist-smoke.sh`，`release-cutover-check.sh` 与 `release-audit.sh --published` 绑定 `nox-smoke-<tag>.json` 冒烟记录。
 
 - 修复：打印循环引用时显示 `<cycle>`；`json.to_json` 返回诊断。两种输出都限制遍历深度和节点数。

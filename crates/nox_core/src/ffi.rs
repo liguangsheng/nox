@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::{c_void, CStr, CString},
     os::raw::c_char,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    Array, Diagnostic, Engine, HostFunctionBuilder, Map, OptionValue, Record, ResultValue,
+    Array, Diagnostic, Engine, GcHeap, HostFunctionBuilder, Map, OptionValue, Record, ResultValue,
     ResultVariant, ScalarType, Span, Type, Value,
 };
 
@@ -79,29 +79,37 @@ impl Default for NoxCoreValue {
     }
 }
 
+type SharedHeap = Rc<RefCell<GcHeap>>;
+
+// Drop each value before its heap owner so the final sweep sees no C root.
 #[repr(C)]
 pub struct NoxCoreArrayHandle {
     array: Rc<Array>,
+    heap: Option<SharedHeap>,
 }
 
 #[repr(C)]
 pub struct NoxCoreMapHandle {
     map: Rc<Map>,
+    heap: Option<SharedHeap>,
 }
 
 #[repr(C)]
 pub struct NoxCoreRecordHandle {
     record: Rc<Record>,
+    heap: Option<SharedHeap>,
 }
 
 #[repr(C)]
 pub struct NoxCoreOptionHandle {
     option: Rc<OptionValue>,
+    heap: Option<SharedHeap>,
 }
 
 #[repr(C)]
 pub struct NoxCoreResultHandle {
     result: Rc<ResultValue>,
+    heap: Option<SharedHeap>,
 }
 
 #[repr(C)]
@@ -234,7 +242,10 @@ pub unsafe extern "C" fn nox_core_array_get(
         let Some(value) = handle.array.get(index) else {
             return NoxCoreStatus::Error;
         };
-        ptr::write(out_value, value.into());
+        ptr::write(
+            out_value,
+            NoxCoreValue::from_heap(value, handle.heap.as_ref()),
+        );
         NoxCoreStatus::Ok
     }))
     .unwrap_or(NoxCoreStatus::Error)
@@ -305,7 +316,10 @@ pub unsafe extern "C" fn nox_core_map_get(
         let Some(value) = handle.map.get(key) else {
             return NoxCoreStatus::Error;
         };
-        ptr::write(out_value, value.into());
+        ptr::write(
+            out_value,
+            NoxCoreValue::from_heap(value, handle.heap.as_ref()),
+        );
         NoxCoreStatus::Ok
     }))
     .unwrap_or(NoxCoreStatus::Error)
@@ -333,7 +347,10 @@ pub unsafe extern "C" fn nox_core_record_field(
         let Some(value) = handle.record.fields.get(name).cloned() else {
             return NoxCoreStatus::Error;
         };
-        ptr::write(out_value, value.into());
+        ptr::write(
+            out_value,
+            NoxCoreValue::from_heap(value, handle.heap.as_ref()),
+        );
         NoxCoreStatus::Ok
     }))
     .unwrap_or(NoxCoreStatus::Error)
@@ -371,7 +388,10 @@ pub unsafe extern "C" fn nox_core_option_payload(
         let Some(payload) = handle.option.payload.clone() else {
             return NoxCoreStatus::Error;
         };
-        ptr::write(out_value, payload.into());
+        ptr::write(
+            out_value,
+            NoxCoreValue::from_heap(payload, handle.heap.as_ref()),
+        );
         NoxCoreStatus::Ok
     }))
     .unwrap_or(NoxCoreStatus::Error)
@@ -409,7 +429,10 @@ pub unsafe extern "C" fn nox_core_result_payload(
         let payload = match &handle.result.variant {
             ResultVariant::Ok(payload) | ResultVariant::Err(payload) => payload.clone(),
         };
-        ptr::write(out_value, payload.into());
+        ptr::write(
+            out_value,
+            NoxCoreValue::from_heap(payload, handle.heap.as_ref()),
+        );
         NoxCoreStatus::Ok
     }))
     .unwrap_or(NoxCoreStatus::Error)
@@ -441,6 +464,12 @@ impl TryFrom<NoxCoreValueKind> for ScalarType {
 
 impl From<Value> for NoxCoreValue {
     fn from(value: Value) -> Self {
+        Self::from_heap(value, None)
+    }
+}
+
+impl NoxCoreValue {
+    fn from_heap(value: Value, heap: Option<&SharedHeap>) -> Self {
         match value {
             Value::Null => Self { ..Self::null() },
             Value::Bool(value) => Self {
@@ -474,7 +503,10 @@ impl From<Value> for NoxCoreValue {
             },
             Value::Array(array) => Self {
                 kind: NoxCoreValueKind::Array,
-                array_handle: Box::into_raw(Box::new(NoxCoreArrayHandle { array })),
+                array_handle: Box::into_raw(Box::new(NoxCoreArrayHandle {
+                    array,
+                    heap: heap.cloned(),
+                })),
                 ..Self::null()
             },
             Value::Tuple(_) => Self {
@@ -483,22 +515,34 @@ impl From<Value> for NoxCoreValue {
             },
             Value::Map(map) => Self {
                 kind: NoxCoreValueKind::Map,
-                map_handle: Box::into_raw(Box::new(NoxCoreMapHandle { map })),
+                map_handle: Box::into_raw(Box::new(NoxCoreMapHandle {
+                    map,
+                    heap: heap.cloned(),
+                })),
                 ..Self::null()
             },
             Value::Record(record) => Self {
                 kind: NoxCoreValueKind::Record,
-                record_handle: Box::into_raw(Box::new(NoxCoreRecordHandle { record })),
+                record_handle: Box::into_raw(Box::new(NoxCoreRecordHandle {
+                    record,
+                    heap: heap.cloned(),
+                })),
                 ..Self::null()
             },
             Value::Option(option) => Self {
                 kind: NoxCoreValueKind::Option,
-                option_handle: Box::into_raw(Box::new(NoxCoreOptionHandle { option })),
+                option_handle: Box::into_raw(Box::new(NoxCoreOptionHandle {
+                    option,
+                    heap: heap.cloned(),
+                })),
                 ..Self::null()
             },
             Value::Result(result) => Self {
                 kind: NoxCoreValueKind::Result,
-                result_handle: Box::into_raw(Box::new(NoxCoreResultHandle { result })),
+                result_handle: Box::into_raw(Box::new(NoxCoreResultHandle {
+                    result,
+                    heap: heap.cloned(),
+                })),
                 ..Self::null()
             },
             Value::Task(_) => Self {
@@ -573,7 +617,10 @@ impl NoxCoreEngine {
 pub unsafe extern "C" fn nox_core_engine_free(engine: *mut NoxCoreEngine) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !engine.is_null() {
-            drop(Box::from_raw(engine));
+            let mut engine = Box::from_raw(engine);
+            if Rc::strong_count(&engine.engine.heap) > 1 {
+                engine.engine.collect_garbage();
+            }
         }
     }));
 }
@@ -886,13 +933,17 @@ pub unsafe extern "C" fn nox_core_engine_eval(
             return NoxCoreStatus::InvalidUtf8;
         };
 
-        match (*engine).engine.eval(source) {
+        let engine = &mut *engine;
+        match engine.engine.eval(source) {
             Ok(value) => {
-                ptr::write(out_value, value.into());
+                ptr::write(
+                    out_value,
+                    NoxCoreValue::from_heap(value, Some(&engine.engine.heap)),
+                );
                 NoxCoreStatus::Ok
             }
             Err(err) => {
-                (*engine).set_error(err.to_string());
+                engine.set_error(err.to_string());
                 NoxCoreStatus::Error
             }
         }
@@ -930,4 +981,61 @@ pub unsafe extern "C" fn nox_core_engine_clear_error(engine: *mut NoxCoreEngine)
             (*engine).clear_error();
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api_tests::CYCLIC_NODE;
+
+    #[test]
+    fn c_abi_collects_cycles_in_both_release_orders() {
+        let source = CString::new(CYCLIC_NODE).unwrap();
+        for engine_first in [false, true] {
+            unsafe {
+                let engine = nox_core_engine_new();
+                assert!(!engine.is_null());
+                let Value::Record(record) = (*engine).engine.eval(CYCLIC_NODE).unwrap() else {
+                    panic!("expected a record");
+                };
+                let unreachable = Rc::downgrade(&record);
+                drop(record);
+
+                let mut output = NoxCoreValue::default();
+                assert_eq!(
+                    nox_core_engine_eval(engine, source.as_ptr(), &mut output),
+                    NoxCoreStatus::Ok
+                );
+                assert_eq!(output.kind, NoxCoreValueKind::Record);
+                let held = Rc::downgrade(&(*output.record_handle).record);
+                let mut links = NoxCoreValue::default();
+                assert_eq!(
+                    nox_core_record_field(output.record_handle, c"links".as_ptr(), &mut links),
+                    NoxCoreStatus::Ok
+                );
+                assert_eq!(links.kind, NoxCoreValueKind::Map);
+
+                if engine_first {
+                    nox_core_engine_free(engine);
+                    assert!(unreachable.upgrade().is_none());
+                    assert!(held.upgrade().is_some());
+                }
+                nox_core_record_free(output.record_handle);
+                assert_eq!(nox_core_map_len(links.map_handle), 1);
+                let mut nested = NoxCoreValue::default();
+                assert_eq!(
+                    nox_core_map_get(links.map_handle, c"self".as_ptr(), &mut nested),
+                    NoxCoreStatus::Ok
+                );
+                assert_eq!(nested.kind, NoxCoreValueKind::Record);
+                nox_core_map_free(links.map_handle);
+                nox_core_record_free(nested.record_handle);
+                if !engine_first {
+                    nox_core_engine_free(engine);
+                }
+                assert!(unreachable.upgrade().is_none());
+                assert!(held.upgrade().is_none());
+            }
+        }
+    }
 }

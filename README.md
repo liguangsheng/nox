@@ -44,7 +44,10 @@ nox --version
 nox run ./nox-cli-v0.0.7-x86_64-unknown-linux-gnu/examples/hello.nox
 ```
 
-Download and verify the embedding SDK:
+Download and verify the embedding SDK. The `v0.0.7` archive predates the
+standalone example fix. In that archive, change the example's header directive
+to `#include "nox_core.h"` before compiling. SDK archives built from the current
+source do not need this adjustment:
 
 ```sh
 curl -LO https://github.com/liguangsheng/nox/releases/download/v0.0.7/nox-embed-v0.0.7-x86_64-unknown-linux-gnu.tar.gz

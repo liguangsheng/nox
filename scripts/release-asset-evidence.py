@@ -108,7 +108,10 @@ def required_files(tag):
 
 
 def local_digests(directory, tag, commit, required):
-    record = json.loads((directory / record_name(tag)).read_text(encoding="utf-8"))
+    build_path = directory / record_name(tag)
+    if not build_path.is_file():
+        raise ValueError(f"missing local build record {build_path.name}")
+    record = json.loads(build_path.read_text(encoding="utf-8"))
     if (not isinstance(record, dict) or record.get("schema") != SCHEMA
             or record.get("tag") != tag or record.get("commit") != commit
             or not isinstance(record.get("sha256"), dict)):

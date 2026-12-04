@@ -5,6 +5,8 @@ use crate::{
     TraitMethod, Type, UnaryOp, Value,
 };
 
+mod depth;
+
 pub(crate) fn parse(tokens: Vec<Token>) -> Result<Module, Diagnostic> {
     parse_tokens(&tokens)
 }
@@ -34,6 +36,8 @@ struct Parser<'a> {
     pattern_depth: usize,
 }
 
+pub(crate) const MAX_AST_DEPTH: usize = 64;
+
 const MAX_EXPRESSION_DEPTH: usize = 64;
 const MAX_BLOCK_DEPTH: usize = 64;
 const MAX_UNARY_DEPTH: usize = 64;
@@ -41,6 +45,29 @@ const MAX_TYPE_DEPTH: usize = 64;
 const MAX_PATTERN_DEPTH: usize = 64;
 
 type FunctionTypeParams = (Vec<String>, Vec<Vec<ConstraintMarker>>, Vec<Vec<String>>);
+
+fn binary_operator(token: &TokenKind) -> Option<BinaryOp> {
+    Some(match token {
+        TokenKind::OrOr => BinaryOp::Or,
+        TokenKind::AndAnd => BinaryOp::And,
+        TokenKind::Pipe => BinaryOp::BitOr,
+        TokenKind::Caret => BinaryOp::BitXor,
+        TokenKind::Ampersand => BinaryOp::BitAnd,
+        TokenKind::BangEqual => BinaryOp::NotEqual,
+        TokenKind::EqualEqual => BinaryOp::Equal,
+        TokenKind::Greater => BinaryOp::Greater,
+        TokenKind::GreaterEqual => BinaryOp::GreaterEqual,
+        TokenKind::Less => BinaryOp::Less,
+        TokenKind::LessEqual => BinaryOp::LessEqual,
+        TokenKind::LeftShift => BinaryOp::ShiftLeft,
+        TokenKind::RightShift => BinaryOp::ShiftRight,
+        TokenKind::Minus => BinaryOp::Subtract,
+        TokenKind::Plus => BinaryOp::Add,
+        TokenKind::Slash => BinaryOp::Divide,
+        TokenKind::Star => BinaryOp::Multiply,
+        _ => return None,
+    })
+}
 
 impl<'a> Parser<'a> {
     fn new(tokens: &'a [Token]) -> Self {
@@ -77,6 +104,10 @@ impl<'a> Parser<'a> {
     }
 
     fn declaration(&mut self) -> Result<Stmt, Diagnostic> {
+        depth::check_stmt(self.declaration_inner()?)
+    }
+
+    fn declaration_inner(&mut self) -> Result<Stmt, Diagnostic> {
         if self.match_kind(&TokenKind::Import) {
             return self.import_declaration();
         }
@@ -896,7 +927,7 @@ impl<'a> Parser<'a> {
                 }
             };
             current_end = statement_span(&stmt);
-            current_else = vec![stmt];
+            current_else = vec![depth::check_stmt(stmt)?];
         }
         Ok(current_else.pop().expect("at least one if branch"))
     }
@@ -1150,7 +1181,7 @@ impl<'a> Parser<'a> {
     }
 
     fn assignment(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.logical_or()?;
+        let mut expr = self.binary_expression(BinaryOp::Or.precedence())?;
         let mut targets = Vec::new();
         while self.match_kind(&TokenKind::Equal) {
             if self.expression_depth + targets.len() >= MAX_EXPRESSION_DEPTH {
@@ -1167,13 +1198,13 @@ impl<'a> Parser<'a> {
             }
             targets.push((expr, equals));
             self.expression_depth += 1;
-            let next = self.logical_or();
+            let next = self.binary_expression(BinaryOp::Or.precedence());
             self.expression_depth -= 1;
             expr = next?;
         }
         for (lhs, _) in targets.into_iter().rev() {
             let span = lhs.span.join(expr.span);
-            expr = match lhs.kind {
+            expr = depth::check_expr(match lhs.kind {
                 ExprKind::Variable(name) => Expr {
                     kind: ExprKind::Assign {
                         name,
@@ -1190,118 +1221,30 @@ impl<'a> Parser<'a> {
                     span,
                 },
                 _ => unreachable!(),
-            };
+            })?;
         }
         Ok(expr)
     }
 
-    fn logical_or(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.logical_and()?;
-        while self.match_kind(&TokenKind::OrOr) {
-            expr = self.binary_expr(expr, BinaryOp::Or, Self::logical_and)?;
-        }
-        Ok(expr)
-    }
-
-    fn logical_and(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.bitwise_or()?;
-        while self.match_kind(&TokenKind::AndAnd) {
-            expr = self.binary_expr(expr, BinaryOp::And, Self::bitwise_or)?;
-        }
-        Ok(expr)
-    }
-
-    fn bitwise_or(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.bitwise_xor()?;
-        while self.match_kind(&TokenKind::Pipe) {
-            expr = self.binary_expr(expr, BinaryOp::BitOr, Self::bitwise_xor)?;
-        }
-        Ok(expr)
-    }
-
-    fn bitwise_xor(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.bitwise_and()?;
-        while self.match_kind(&TokenKind::Caret) {
-            expr = self.binary_expr(expr, BinaryOp::BitXor, Self::bitwise_and)?;
-        }
-        Ok(expr)
-    }
-
-    fn bitwise_and(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.equality()?;
-        while self.match_kind(&TokenKind::Ampersand) {
-            expr = self.binary_expr(expr, BinaryOp::BitAnd, Self::equality)?;
-        }
-        Ok(expr)
-    }
-
-    fn equality(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.comparison()?;
-        while self.match_kind(&TokenKind::BangEqual) || self.match_kind(&TokenKind::EqualEqual) {
-            let op = match self.previous().kind {
-                TokenKind::BangEqual => BinaryOp::NotEqual,
-                TokenKind::EqualEqual => BinaryOp::Equal,
-                _ => unreachable!(),
-            };
-            expr = self.binary_expr(expr, op, Self::comparison)?;
-        }
-        Ok(expr)
-    }
-
-    fn comparison(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.shift()?;
-        while self.match_kind(&TokenKind::Greater)
-            || self.match_kind(&TokenKind::GreaterEqual)
-            || self.match_kind(&TokenKind::Less)
-            || self.match_kind(&TokenKind::LessEqual)
-        {
-            let op = match self.previous().kind {
-                TokenKind::Greater => BinaryOp::Greater,
-                TokenKind::GreaterEqual => BinaryOp::GreaterEqual,
-                TokenKind::Less => BinaryOp::Less,
-                TokenKind::LessEqual => BinaryOp::LessEqual,
-                _ => unreachable!(),
-            };
-            expr = self.binary_expr(expr, op, Self::shift)?;
-        }
-        Ok(expr)
-    }
-
-    fn shift(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.term()?;
-        while self.match_kind(&TokenKind::LeftShift) || self.match_kind(&TokenKind::RightShift) {
-            let op = match self.previous().kind {
-                TokenKind::LeftShift => BinaryOp::ShiftLeft,
-                TokenKind::RightShift => BinaryOp::ShiftRight,
-                _ => unreachable!(),
-            };
-            expr = self.binary_expr(expr, op, Self::term)?;
-        }
-        Ok(expr)
-    }
-
-    fn term(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.factor()?;
-        while self.match_kind(&TokenKind::Minus) || self.match_kind(&TokenKind::Plus) {
-            let op = match self.previous().kind {
-                TokenKind::Minus => BinaryOp::Subtract,
-                TokenKind::Plus => BinaryOp::Add,
-                _ => unreachable!(),
-            };
-            expr = self.binary_expr(expr, op, Self::factor)?;
-        }
-        Ok(expr)
-    }
-
-    fn factor(&mut self) -> Result<Expr, Diagnostic> {
+    fn binary_expression(&mut self, minimum: u8) -> Result<Expr, Diagnostic> {
         let mut expr = self.unary()?;
-        while self.match_kind(&TokenKind::Slash) || self.match_kind(&TokenKind::Star) {
-            let op = match self.previous().kind {
-                TokenKind::Slash => BinaryOp::Divide,
-                TokenKind::Star => BinaryOp::Multiply,
-                _ => unreachable!(),
-            };
-            expr = self.binary_expr(expr, op, Self::unary)?;
+        while let Some(op) = binary_operator(&self.peek_token().kind) {
+            let precedence = op.precedence();
+            if precedence < minimum {
+                break;
+            }
+            self.advance();
+            // Higher precedence on the right keeps equal-precedence operators left-associative.
+            let right = self.binary_expression(precedence + 1)?;
+            let span = expr.span.join(right.span);
+            expr = depth::check_expr(Expr {
+                kind: ExprKind::Binary {
+                    left: Box::new(expr),
+                    op,
+                    right: Box::new(right),
+                },
+                span,
+            })?;
         }
         Ok(expr)
     }
@@ -1329,7 +1272,7 @@ impl<'a> Parser<'a> {
         let mut expr = expr?;
         for token in prefixes.into_iter().rev() {
             let span = token.span.join(expr.span);
-            expr = match token.kind {
+            expr = depth::check_expr(match token.kind {
                 TokenKind::Bang => Expr {
                     kind: ExprKind::Unary {
                         op: UnaryOp::Not,
@@ -1358,24 +1301,15 @@ impl<'a> Parser<'a> {
                     span,
                 },
                 _ => unreachable!(),
-            };
+            })?;
         }
         Ok(expr)
     }
 
     fn call(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.primary()?;
-        let mut postfix_depth = 0usize;
+        let mut expr = depth::check_expr(self.primary()?)?;
         loop {
             if self.match_kind(&TokenKind::LeftParen) {
-                postfix_depth += 1;
-                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
-                    return Err(Diagnostic::new(
-                        "expression nesting is too deep",
-                        self.previous().span,
-                    )
-                    .with_code("parse.nesting-depth"));
-                }
                 let mut args = Vec::new();
                 if !self.check(&TokenKind::RightParen) {
                     loop {
@@ -1387,76 +1321,52 @@ impl<'a> Parser<'a> {
                 }
                 let paren = self.consume(&TokenKind::RightParen, "expected ')' after arguments")?;
                 let span = expr.span.join(paren.span);
-                expr = Expr {
+                expr = depth::check_expr(Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(expr),
                         args,
                         paren_span: paren.span,
                     },
                     span,
-                };
+                })?;
                 continue;
             }
             if self.match_kind(&TokenKind::LeftBracket) {
-                postfix_depth += 1;
-                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
-                    return Err(Diagnostic::new(
-                        "expression nesting is too deep",
-                        self.previous().span,
-                    )
-                    .with_code("parse.nesting-depth"));
-                }
                 let index = self.expression()?;
                 let bracket = self.consume(&TokenKind::RightBracket, "expected ']' after index")?;
                 let span = expr.span.join(bracket.span);
-                expr = Expr {
+                expr = depth::check_expr(Expr {
                     kind: ExprKind::Index {
                         array: Box::new(expr),
                         index: Box::new(index),
                     },
                     span,
-                };
+                })?;
                 continue;
             }
             if self.match_kind(&TokenKind::Dot) {
-                postfix_depth += 1;
-                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
-                    return Err(Diagnostic::new(
-                        "expression nesting is too deep",
-                        self.previous().span,
-                    )
-                    .with_code("parse.nesting-depth"));
-                }
                 let (name, field_span) =
                     self.consume_identifier("expected field name after '.'")?;
                 let span = expr.span.join(field_span);
-                expr = Expr {
+                expr = depth::check_expr(Expr {
                     kind: ExprKind::Field {
                         receiver: Box::new(expr),
                         name,
                         span: field_span,
                     },
                     span,
-                };
+                })?;
                 continue;
             }
             if self.match_kind(&TokenKind::Question) {
-                postfix_depth += 1;
-                if self.expression_depth + postfix_depth > MAX_EXPRESSION_DEPTH {
-                    return Err(Diagnostic::new(
-                        "expression nesting is too deep",
-                        self.previous().span,
-                    )
-                    .with_code("parse.nesting-depth"));
-                }
                 let question = self.previous().span;
                 let span = expr.span.join(question);
-                expr = Expr {
+                expr = depth::check_expr(Expr {
                     kind: ExprKind::Question {
                         value: Box::new(expr),
                     },
                     span,
-                };
+                })?;
                 continue;
             }
             break;
@@ -1597,7 +1507,11 @@ impl<'a> Parser<'a> {
         parser.type_depth = self.type_depth;
         parser.pattern_depth = self.pattern_depth;
         let expr = parser.expression().map_err(|err| {
-            Diagnostic::new(err.message, source_span).with_code("string.interpolation")
+            if err.code == "parse.nesting-depth" {
+                err
+            } else {
+                Diagnostic::new(err.message, source_span).with_code("string.interpolation")
+            }
         })?;
         if !parser.is_at_end() {
             return Err(Diagnostic::new(
@@ -1683,24 +1597,6 @@ impl<'a> Parser<'a> {
         Ok(Expr {
             kind: ExprKind::ArrayLiteral { elements },
             span: start.join(end.span),
-        })
-    }
-
-    fn binary_expr(
-        &mut self,
-        left: Expr,
-        op: BinaryOp,
-        parse_right: fn(&mut Self) -> Result<Expr, Diagnostic>,
-    ) -> Result<Expr, Diagnostic> {
-        let right = parse_right(self)?;
-        let span = left.span.join(right.span);
-        Ok(Expr {
-            kind: ExprKind::Binary {
-                left: Box::new(left),
-                op,
-                right: Box::new(right),
-            },
-            span,
         })
     }
 

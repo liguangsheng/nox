@@ -11,7 +11,7 @@ use nox_core::{Diagnostic, Engine, HostFunctionSignature, LintWarning, Session, 
 
 use crate::{
     external_modules_for_manifest, install_lsp_stdlib, load_external_module, load_module_source,
-    manifest::Manifest, std_module_source, Runtime, RuntimePermissions,
+    manifest::Manifest, std_module_source, ExternalModuleScope, Runtime, RuntimePermissions,
 };
 
 pub fn run_stdio() -> io::Result<()> {
@@ -449,7 +449,8 @@ impl LspServer {
         line: usize,
         character: usize,
     ) -> String {
-        let Some((source, symbol)) = self.current_file_rename_symbol(uri, line, character) else {
+        let Some((source, symbol, _)) = self.current_file_rename_symbol(uri, line, character)
+        else {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         };
         let (line, character) = line_character(source, symbol.offset);
@@ -471,15 +472,16 @@ impl LspServer {
         if !is_valid_identifier(new_name) || is_nox_keyword_or_reserved(new_name) {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         }
-        let Some((source, symbol)) = self.current_file_rename_symbol(uri, line, character) else {
+        let Some((source, symbol, spans)) = self.current_file_rename_symbol(uri, line, character)
+        else {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         };
         if new_name != symbol.name && has_rename_target_collision(source, new_name) {
             return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
         }
-        let edits = rename_identifier_ranges(source, &symbol.name)
+        let edits = spans
             .into_iter()
-            .map(|(start, end)| {
+            .map(|Span { start, end }| {
                 let (start_line, start_character) = line_character(source, start);
                 let (end_line, end_character) = line_character(source, end);
                 format!(
@@ -500,7 +502,7 @@ impl LspServer {
         uri: &str,
         line: usize,
         character: usize,
-    ) -> Option<(&str, TopLevelSymbol)> {
+    ) -> Option<(&str, TopLevelSymbol, Vec<Span>)> {
         let source = self.documents.get(uri)?;
         // The lexical edit scanner cannot resolve bindings inside interpolation.
         if source.contains("${") {
@@ -508,16 +510,19 @@ impl LspServer {
         }
         let offset = byte_offset(source, line, character)?;
         let (identifier_start, _, identifier) = identifier_bounds_at(source, offset)?;
-        if namespace_member_alias_at(source, identifier_start).is_some() {
-            return None;
-        }
         let symbol = top_level_symbols(source)
             .into_iter()
             .find(|symbol| symbol.name == identifier)?;
         if has_unsafe_rename_shadow(source, &symbol) {
             return None;
         }
-        Some((source, symbol))
+        let spans = Engine::local_rename_spans(source, &symbol.name, Some(symbol.offset))?;
+        if !spans.iter().any(|span| span.start == identifier_start)
+            || !spans.iter().any(|span| span.start == symbol.offset)
+        {
+            return None;
+        }
+        Some((source, symbol, spans))
     }
 
     fn completion_response(
@@ -1559,13 +1564,11 @@ fn append_generated_source_note(mut value: String, note: Option<String>) -> Stri
     value
 }
 
-fn external_modules_for_base(
-    base: &Path,
-) -> Result<Vec<crate::ExternalModuleDependency>, Diagnostic> {
+fn external_modules_for_base(base: &Path) -> Result<ExternalModuleScope, Diagnostic> {
     let probe = base.join("probe.nox");
     match Manifest::discover(&probe)? {
-        Some(manifest) => external_modules_for_manifest(&manifest),
-        None => Ok(Vec::new()),
+        Some(manifest) => external_modules_for_manifest(&manifest).map(ExternalModuleScope::new),
+        None => Ok(ExternalModuleScope::default()),
     }
 }
 
@@ -2162,7 +2165,7 @@ fn identifier_at(source: &str, offset: usize) -> Option<String> {
 
 fn identifier_bounds_at(source: &str, offset: usize) -> Option<(usize, usize, String)> {
     let bytes = source.as_bytes();
-    if offset > bytes.len() {
+    if bytes.is_empty() || offset > bytes.len() {
         return None;
     }
     let mut start = offset.min(bytes.len());
@@ -2321,7 +2324,7 @@ fn has_rename_target_collision(source: &str, new_name: &str) -> bool {
         || parameter_names(source)
             .into_iter()
             .any(|name| name == new_name)
-        || !rename_identifier_ranges(source, new_name).is_empty()
+        || Engine::local_rename_spans(source, new_name, None).is_none_or(|spans| !spans.is_empty())
 }
 
 fn has_unsafe_rename_shadow(source: &str, symbol: &TopLevelSymbol) -> bool {
@@ -2384,53 +2387,6 @@ fn parameter_names(source: &str) -> Vec<String> {
         }
     }
     names
-}
-
-fn rename_identifier_ranges(source: &str, name: &str) -> Vec<(usize, usize)> {
-    identifier_ranges(source, name)
-        .into_iter()
-        .filter(|(start, _)| namespace_member_alias_at(source, *start).is_none())
-        .collect()
-}
-
-fn identifier_ranges(source: &str, name: &str) -> Vec<(usize, usize)> {
-    let bytes = source.as_bytes();
-    let mut ranges = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => {
-                index += 1;
-                while index < bytes.len() {
-                    if bytes[index] == b'\\' && index + 1 < bytes.len() {
-                        index += 2;
-                    } else if bytes[index] == b'"' {
-                        index += 1;
-                        break;
-                    } else {
-                        index += 1;
-                    }
-                }
-            }
-            b'/' if index + 1 < bytes.len() && bytes[index + 1] == b'/' => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            }
-            byte if is_identifier_start(byte) => {
-                let start = index;
-                index += 1;
-                while index < bytes.len() && is_identifier_continue(bytes[index]) {
-                    index += 1;
-                }
-                if &source[start..index] == name {
-                    ranges.push((start, index));
-                }
-            }
-            _ => index += 1,
-        }
-    }
-    ranges
 }
 
 fn file_uri_base(uri: &str) -> Option<PathBuf> {

@@ -178,8 +178,9 @@ and their respective allowlist checks. Reads return `result.err` for missing
 files or permission failures; writes return `result.err` when any element of
 `bytes` falls outside `0..=255`.
 
-With a write allowlist, file writes check the resolved destination or its
-parent. Dangling symlinks and destinations outside the allowlist are denied.
+With a write allowlist, existing files must resolve as requested. New files
+require an existing, resolved parent directory and a plain final filename.
+Dangling symlinks and destinations outside the allowlist are denied.
 Hosts must still prevent untrusted processes from replacing directory entries
 concurrently; the allowlist is not OS-level isolation.
 

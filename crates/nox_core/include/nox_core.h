@@ -41,7 +41,7 @@ typedef struct NoxCoreValue {
     double float_value;
     /* Owned string result. Free exactly once with nox_core_string_free. */
     char *string_value;
-    /* Owned compound handles. Free exactly once with the matching free function. */
+    /* Owned compound handles remain valid after engine free. Release each with its matching free. */
     struct NoxCoreArrayHandle *array_handle;
     struct NoxCoreMapHandle *map_handle;
     struct NoxCoreRecordHandle *record_handle;

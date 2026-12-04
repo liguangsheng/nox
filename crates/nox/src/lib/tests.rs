@@ -4,6 +4,10 @@ use std::sync::{Mutex, MutexGuard};
 
 static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+thread_local! {
+    pub(super) static EXTERNAL_ARCHIVE_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
 const STD_MODULE_SPECIFIERS: &[&str] = &[
     "std/fs.nox",
     "std/path.nox",
@@ -6454,6 +6458,45 @@ fn filesystem_read_allowlist_reports_missing_inside_but_denies_outside_exists() 
     assert!(err.message.contains("filesystem read permission denied"));
 }
 
+#[cfg(unix)]
+#[test]
+fn filesystem_reads_without_mock_preserve_missing_file_results() {
+    use std::os::unix::fs::symlink;
+
+    let dir = env::temp_dir().join(format!("nox-fs-no-mock-{}-{}", std::process::id(), line!()));
+    fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("optional.cfg");
+    symlink(dir.join("not-installed.cfg"), &link).unwrap();
+
+    let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
+    runtime.set_import_base(dir.clone(), Vec::new());
+    let script = |helper: &str| {
+        format!(
+            r#"import "std/fs.nox" as fs; {helper}("{}");"#,
+            link.display()
+        )
+    };
+    for helper in ["exists", "fs.exists", "fs.is_file", "fs.is_dir"] {
+        assert_eq!(runtime.eval(&script(helper)).unwrap(), Value::Bool(false));
+    }
+    for helper in ["fs.try_read_text", "fs.read_binary", "fs.canonicalize"] {
+        assert!(
+            matches!(runtime.eval(&script(helper)).unwrap(), Value::Result(value) if !value.is_ok())
+        );
+    }
+
+    let mut restricted =
+        Runtime::with_permissions(RuntimePermissions::none().allow_filesystem_read_under(&dir));
+    restricted.set_import_base(dir.clone(), Vec::new());
+    for helper in ["fs.exists", "fs.try_read_text", "fs.read_binary"] {
+        assert_eq!(
+            restricted.eval(&script(helper)).unwrap_err().code,
+            "permission.denied"
+        );
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn filesystem_empty_paths_are_invalid() {
     let mut runtime = Runtime::with_permissions(RuntimePermissions::cli());
@@ -6659,17 +6702,81 @@ fn toml_and_yaml_stdlib_reject_deep_nesting_with_result_err() {
 }
 
 #[test]
-fn external_dependency_verifies_hash_once_across_multiple_submodules() {
-    let dep = ExternalModuleDependency {
+fn external_dependency_verifies_once_per_import_resolution() {
+    let dir = env::temp_dir().join(format!("nox-import-scope-{}", std::process::id()));
+    let repo = dir.join("dependency");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| run_git_capture(args, Some(&repo)).unwrap();
+    git(&["init", "-q"]);
+    fs::write(repo.join("one.nox"), "export fn one() -> int { return 1; }").unwrap();
+    fs::write(repo.join("two.nox"), "export fn two() -> int { return 2; }").unwrap();
+    git(&["add", "one.nox", "two.nox"]);
+    git(&[
+        "-c",
+        "user.name=Nox Test",
+        "-c",
+        "user.email=nox@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "test modules",
+    ]);
+    let resolved = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+    let resolved = resolved.trim().to_owned();
+    let archive = git(&["archive", "--format=tar", &resolved]);
+    let dependency = ExternalModuleDependency {
         name: "pkg".to_string(),
-        cache_path: PathBuf::from("/nonexistent/cache"),
-        resolved: "0".repeat(40),
-        content_hash: format!("sha256:{}", "0".repeat(64)),
-        verified: Rc::new(Cell::new(true)),
+        cache_path: repo.join(".git"),
+        resolved,
+        content_hash: format!("sha256:{}", sha256_hex_bytes(&archive)),
     };
-    assert!(verify_external_module_hash(&dep).is_ok());
+    let mut runtime = Runtime::new();
+    runtime.set_import_base_with_external(dir.clone(), Vec::new(), Rc::from([dependency]));
+    let source = r#"
+        import "pkg/one.nox" as first;
+        import "pkg/two.nox" as second;
+        first.one() + second.two();
+    "#;
 
-    dep.verified.set(false);
-    let err = verify_external_module_hash(&dep).unwrap_err();
-    assert_eq!(err.code, "module.cache-corrupt");
+    let before = EXTERNAL_ARCHIVE_CALLS.with(Cell::get);
+    for expected in 1..=2 {
+        assert_eq!(runtime.eval(source).unwrap(), Value::Int(3));
+        assert_eq!(EXTERNAL_ARCHIVE_CALLS.with(Cell::get), before + expected);
+    }
+    runtime.check_source_diagnostics(source).unwrap();
+    assert_eq!(EXTERNAL_ARCHIVE_CALLS.with(Cell::get), before + 3);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn filesystem_write_allowlist_creates_and_overwrites() {
+    let dir = env::temp_dir().join(format!("nox-write-target-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("data.txt");
+    let roots = std::slice::from_ref(&dir);
+
+    write_filesystem_bytes(&target, roots, b"initial", None)
+        .unwrap()
+        .unwrap();
+    write_filesystem_bytes(&target, roots, b"new", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn write_target_resolution_requires_a_file_name_and_existing_parent() {
+    let dir = env::temp_dir().join(format!("nox-write-path-kind-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let directory_request = PathBuf::from(format!("{}/new-directory/", dir.display()));
+
+    for path in [directory_request, dir.join("absent").join("data.txt")] {
+        let os_error = fs::canonicalize(&path).unwrap_err();
+        let error = resolve_write_target(&path).unwrap_err();
+        assert_eq!(error.kind(), os_error.kind());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
